@@ -1,0 +1,11 @@
+# Keep secrets, git history and local environments out of the image
+.env
+.git
+.claude
+.examragenv
+venv/
+.venv/
+__pycache__/
+*.pyc
+data/
+cache/

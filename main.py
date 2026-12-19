@@ -1,5 +1,7 @@
 # main.py
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import tempfile
 from src.ingestion.loader   import load_folder
@@ -84,7 +86,7 @@ def ask(query: str):
 
 def problems(topic: str, n: int = 3):
     chunks = retrieve(topic)
-    result = generate_problems(chunks, n=n)
+    result = generate_problems(chunks, n=n, topic=topic)
     print(f"\n[bold green]Practice Problems:[/bold green]\n{result}")
 
 
@@ -117,11 +119,22 @@ def save_recap_pdf(topic: str, markdown_text: str):
         tmp.write(content)
         tmp_path = Path(tmp.name)
 
+    # Find the tools on PATH so this works on Linux, Windows and in Docker.
+    # XELATEX_PATH / PANDOC_PATH in .env override this if a tool isn't on PATH.
+    pandoc  = os.getenv("PANDOC_PATH")  or shutil.which("pandoc")
+    xelatex = os.getenv("XELATEX_PATH") or shutil.which("xelatex")
+    missing = [name for name, found in (("pandoc", pandoc), ("xelatex", xelatex)) if not found]
+    if missing:
+        print(f"[red]Can't create PDF: {', '.join(missing)} not found.[/red] "
+              f"Install it, add it to PATH, or set PANDOC_PATH / XELATEX_PATH in .env. "
+              f"(Docker setup includes both.)")
+        tmp_path.unlink(missing_ok=True)
+        return
+
     try:
-        xelatex = Path.home() / "AppData/Local/Programs/MiKTeX/miktex/bin/x64/xelatex.exe"
         subprocess.run(
             [
-                "pandoc", str(tmp_path),
+                pandoc, str(tmp_path),
                 "-o", str(out_path.resolve()),
                 f"--pdf-engine={xelatex}",
                 "--highlight-style=tango",   # syntax highlighting for code blocks

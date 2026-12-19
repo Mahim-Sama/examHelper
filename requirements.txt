@@ -7,9 +7,13 @@ pinecone
 pinecone-text
 cohere
 anthropic
+httpx
 python-dotenv
 pymupdf
 pytesseract
 Pillow
 pydantic
 rich
+fastapi
+uvicorn[standard]
+python-multipart

@@ -5,7 +5,6 @@ import os
 load_dotenv()
 
 # API Keys
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 COHERE_API_KEY    = os.getenv("COHERE_API_KEY")
 PINECONE_API_KEY  = os.getenv("PINECONE_API_KEY")
 
@@ -25,8 +24,54 @@ EMBEDDING_DIMENSION = 1024
 CHUNK_SIZE          = 512   # characters per chunk
 CHUNK_OVERLAP       = 64    # overlap between chunks to preserve context
 
-# Claude model
-CLAUDE_MODEL        = "claude-sonnet-4-6"
+# --- LLM provider (generation) ----------------------------------------------
+# Pick a provider with LLM_PROVIDER in .env. Each entry gives the API address,
+# the .env variable holding its key, and a default model. LLM_MODEL,
+# LLM_API_KEY and LLM_BASE_URL in .env override these defaults, so any
+# service using the common /chat/completions format can be plugged in.
+LLM_PROVIDERS = {
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "key_env":  "GEMINI_API_KEY",
+        "model":    "gemini-3.8-flash",
+    },
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "key_env":  "GROQ_API_KEY",
+        "model":    "qwen/qwen3.8-27b",
+    },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "key_env":  "OPENROUTER_API_KEY",
+        "model":    "google/gemma-4-31b-it:free",
+    },
+    "ollama": {
+        "base_url": "http://localhost:11434/v1",
+        "key_env":  "OLLAMA_API_KEY",     # not needed for a local Ollama
+        "model":    "gemma4",
+    },
+    "anthropic": {
+        "base_url": "",                    # uses the anthropic SDK instead
+        "key_env":  "ANTHROPIC_API_KEY",
+        "model":    "claude-sonnet-4-6",
+    },
+}
+
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+if LLM_PROVIDER not in LLM_PROVIDERS and not os.getenv("LLM_BASE_URL"):
+    raise ValueError(
+        f"Unknown LLM_PROVIDER '{LLM_PROVIDER}'. Use one of {list(LLM_PROVIDERS)} "
+        f"or set LLM_BASE_URL for a custom provider."
+    )
+_provider = LLM_PROVIDERS.get(LLM_PROVIDER, {})
+
+LLM_BASE_URL = os.getenv("LLM_BASE_URL") or _provider.get("base_url", "")
+LLM_MODEL    = os.getenv("LLM_MODEL")    or _provider.get("model", "")
+LLM_API_KEY  = os.getenv("LLM_API_KEY")  or os.getenv(_provider.get("key_env", ""), "")
+
+# Optional: "low" / "medium" / "high" for thinking models. Empty = provider default.
+LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "")
+LLM_TIMEOUT          = float(os.getenv("LLM_TIMEOUT", "120"))   # seconds per request
 
 # Retrieval settings
 TOP_K_RETRIEVAL     = 8     # final number of chunks passed to the LLM after reranking
@@ -51,3 +96,24 @@ TOP_K_FETCH         = 20
 # Much more accurate but too slow to run on the whole index — hence the
 # fetch-then-rerank pattern.
 COHERE_RERANK_MODEL = "rerank-english-v3.0"
+# --- HTTP API (src/api) -------------------------------------------------------
+# Shared secret for the API until real user logins exist (Phase 2).
+# If set, every request except /v1/health needs: Authorization: Bearer <APP_API_KEY>
+# Leave empty only on your own machine.
+APP_API_KEY = os.getenv("APP_API_KEY", "")
+
+# Frontend origins allowed to call the API from a browser (comma-separated).
+# Defaults cover common local dev servers: Next.js/React (3000), Vite (5173),
+# Expo web (8081).
+CORS_ORIGINS = [
+    o.strip() for o in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://localhost:5173,http://localhost:8081",
+    ).split(",") if o.strip()
+]
+
+MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "25"))
+
+# Where the API keeps its own data (course list, job status, uploaded files)
+APP_DB_PATH = os.getenv("APP_DB_PATH", "data/app.db")
+UPLOAD_DIR  = os.getenv("UPLOAD_DIR", "data/uploads")

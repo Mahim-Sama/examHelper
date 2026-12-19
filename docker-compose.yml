@@ -1,0 +1,13 @@
+# Usage (same on Linux and Windows):
+#   docker compose up --build                          # API at http://localhost:8000/docs
+#   docker compose run --rm examhelper python main.py  # the interactive CLI instead
+services:
+  examhelper:
+    build: .
+    env_file: .env              # API keys stay on your machine, not in the image
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data        # database, uploads, recap PDFs survive restarts
+    stdin_open: true            # needed for the interactive CLI
+    tty: true

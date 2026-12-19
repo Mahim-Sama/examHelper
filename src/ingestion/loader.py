@@ -1,7 +1,7 @@
 # src/ingestion/loader.py
 from pathlib import Path
 from dataclasses import dataclass, field
-import fitz
+import pymupdf
 from PIL import Image
 import pytesseract
 from rich import print
@@ -27,7 +27,7 @@ def load_pdf(path: Path, priority: str = "normal") -> list[Document]:
     also captured this way for free.
     """
     docs = []
-    pdf   = fitz.open(str(path))
+    pdf   = pymupdf.open(str(path))
 
     for page_num, page in enumerate(pdf, start=1):
         text = page.get_text("text").strip()
@@ -86,22 +86,44 @@ def load_image_ocr(path: Path, priority: str = "normal") -> list[Document]:
     )]
 
 
+# File extension -> loader function. Add new formats here.
+LOADERS = {
+    ".pdf":  load_pdf,
+    ".txt":  load_text,
+    ".md":   load_text,
+    ".png":  load_image_ocr,
+    ".jpg":  load_image_ocr,
+    ".jpeg": load_image_ocr,
+}
+SUPPORTED_EXTENSIONS = frozenset(LOADERS)
+
+
+def load_file(path: Path, priority: str = "normal", source_name: str | None = None) -> list[Document]:
+    """
+    Load one file with the loader that matches its extension.
+
+    source_name replaces the "source" metadata. The API stores uploads under
+    generated IDs (e.g. mat_ab12.pdf) but wants answers to cite the
+    student's original filename.
+    """
+    loader = LOADERS.get(path.suffix.lower())
+    if loader is None:
+        raise ValueError(f"Unsupported file type: {path.suffix}")
+    docs = loader(path, priority)
+    if source_name:
+        for doc in docs:
+            doc.metadata["source"] = source_name
+    return docs
+
+
 def load_folder(folder: Path, priority: str = "normal") -> list[Document]:
     """
     Load all supported files from a folder, including subfolders.
     Pass priority="exam_hint" when loading your exam hints folder.
     """
-    loaders = {
-        ".pdf": load_pdf,
-        ".txt": load_text,
-        ".md":  load_text,
-        ".png": load_image_ocr,
-        ".jpg": load_image_ocr,
-        ".jpeg":load_image_ocr,
-    }
     docs = []
     for path in sorted(folder.rglob("*")):
-        if path.suffix.lower() in loaders:
+        if path.suffix.lower() in LOADERS:
             print(f"Loading [cyan]{path.name}[/cyan]...")
-            docs.extend(loaders[path.suffix.lower()](path, priority))
+            docs.extend(load_file(path, priority))
     return docs

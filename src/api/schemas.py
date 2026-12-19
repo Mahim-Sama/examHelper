@@ -1,0 +1,156 @@
+# src/api/schemas.py
+"""
+Request and response shapes: the contract between backend and frontend.
+
+Pydantic validates incoming JSON against these classes and FastAPI turns
+them into the interactive docs at /docs, so the frontend developer can
+see every field without reading Python.
+
+Python code uses snake_case (exam_date); JSON uses camelCase (examDate),
+which is the norm in JavaScript. The alias generator converts between them.
+
+Rule for changes: ADD optional fields, never rename or remove existing ones,
+or installed copies of the mobile app break.
+"""
+from datetime import date
+from enum import Enum
+from typing import Generic, TypeVar
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
+
+T = TypeVar("T")
+
+
+class APIModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+# --- Shared ----------------------------------------------------------------------
+
+class ErrorDetail(APIModel):
+    code: str = Field(examples=["COURSE_NOT_FOUND"], description="Machine-readable; branch on this in the frontend.")
+    message: str = Field(description="Human-readable; may be shown to the user.")
+    details: list | dict | None = None
+
+
+class ErrorResponse(APIModel):
+    error: ErrorDetail
+
+
+class Pagination(APIModel):
+    page: int
+    page_size: int
+    total_items: int
+    total_pages: int
+
+
+class Page(APIModel, Generic[T]):
+    data: list[T]
+    pagination: Pagination
+
+
+class Health(APIModel):
+    status: str = "ok"
+    version: str
+    llm_provider: str
+    llm_model: str
+
+
+# --- Courses ---------------------------------------------------------------------
+
+class CourseCreate(APIModel):
+    name: str = Field(min_length=1, max_length=200, examples=["Probability & Statistics"])
+    exam_date: date | None = Field(default=None, description="Used later for study planning.")
+
+
+class Course(APIModel):
+    id: str
+    name: str
+    exam_date: date | None
+    created_at: str
+
+
+# --- Materials and jobs ----------------------------------------------------------
+
+class MaterialType(str, Enum):
+    """What kind of material a file is. More types come in Phase 3 (slides, past_questions, ...)."""
+    normal    = "normal"      # textbooks, notes, lecture material
+    exam_hint = "exam_hint"   # past/demo questions, teacher's hints: weighted higher later
+
+
+class MaterialStatus(str, Enum):
+    processing = "processing"
+    ready      = "ready"
+    failed     = "failed"
+
+
+class Material(APIModel):
+    id: str
+    course_id: str
+    filename: str
+    type: MaterialType
+    status: MaterialStatus
+    page_count: int | None = None
+    chunk_count: int | None = None
+    error: str | None = Field(default=None, description="Why processing failed; safe to show the user.")
+    created_at: str
+
+
+class JobStatus(str, Enum):
+    queued    = "queued"
+    running   = "running"
+    succeeded = "succeeded"
+    failed    = "failed"
+
+
+class Job(APIModel):
+    id: str
+    kind: str
+    status: JobStatus
+    progress: float = Field(ge=0, le=1, description="0.0 to 1.0, for a progress bar.")
+    material_id: str | None = None
+    error: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class MaterialUploadResponse(APIModel):
+    material: Material
+    job_id: str = Field(description="Poll GET /v1/jobs/{jobId} until status is succeeded or failed.")
+
+
+# --- Studying --------------------------------------------------------------------
+
+class Source(APIModel):
+    """Where part of an answer came from, so the student can check the original."""
+    file: str
+    page: int | str
+    material_id: str | None = None
+
+
+class AskRequest(APIModel):
+    question: str = Field(min_length=1, max_length=2000, examples=["What is the difference between a PDF and a PMF?"])
+
+
+class AskResponse(APIModel):
+    answer: str = Field(description="Markdown; may contain LaTeX math ($...$, $$...$$).")
+    sources: list[Source]
+
+
+class ProblemsRequest(APIModel):
+    topic: str = Field(min_length=1, max_length=300, examples=["Probability density functions"])
+    count: int = Field(default=3, ge=1, le=10)
+
+
+class ProblemsResponse(APIModel):
+    markdown: str = Field(description="Problems with solutions as Markdown + LaTeX math.")
+    sources: list[Source]
+
+
+class RecapRequest(APIModel):
+    topic: str = Field(min_length=1, max_length=300, examples=["Probability mass function"])
+
+
+class RecapResponse(APIModel):
+    markdown: str = Field(description="Exam recap as Markdown + LaTeX math.")
+    sources: list[Source]

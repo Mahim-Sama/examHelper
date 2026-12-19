@@ -1,0 +1,248 @@
+# src/api/routes.py
+"""
+All /v1 endpoints.
+
+Route functions are plain `def`, not `async def`, on purpose: they call
+blocking libraries (Cohere, Pinecone, the LLM over httpx). FastAPI runs
+plain `def` routes in a thread pool, so one slow LLM call doesn't freeze
+the whole server.
+"""
+import logging
+import math
+import shutil
+from pathlib import Path
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Response, UploadFile, status
+import config
+from src import storage
+from src.ingestion.loader import SUPPORTED_EXTENSIONS
+from src.ingestion.embedder import delete_namespace, delete_vectors_by_prefix
+from src.retrieval.retriever import retrieve
+from src.generation.generator import answer_question, generate_problems, recap_topic
+from src.services.ingest import run_ingest_job
+from .errors import APIError
+from .schemas import (
+    AskRequest, AskResponse, Course, CourseCreate, ErrorResponse, Job, Material,
+    MaterialType, MaterialUploadResponse, Page, Pagination, ProblemsRequest,
+    ProblemsResponse, RecapRequest, RecapResponse, Source,
+)
+from .security import require_api_key
+
+log = logging.getLogger(__name__)
+
+# Every route below requires the API key (when one is configured) and
+# documents the shared error format in /docs.
+router = APIRouter(
+    prefix="/v1",
+    dependencies=[Depends(require_api_key)],
+    responses={
+        401: {"model": ErrorResponse, "description": "Missing or invalid API key"},
+        422: {"model": ErrorResponse, "description": "Invalid request"},
+    },
+)
+
+NOT_FOUND = {404: {"model": ErrorResponse, "description": "Not found"}}
+
+
+# --- Helpers ---------------------------------------------------------------------
+
+def _pagination(page: int, page_size: int, total: int) -> Pagination:
+    return Pagination(page=page, page_size=page_size, total_items=total,
+                      total_pages=math.ceil(total / page_size) if total else 0)
+
+
+def _get_course_or_404(course_id: str) -> dict:
+    course = storage.get_course(course_id)
+    if course is None:
+        raise APIError(404, "COURSE_NOT_FOUND", f"Course '{course_id}' does not exist.")
+    return course
+
+
+def _get_material_or_404(course_id: str, material_id: str) -> dict:
+    material = storage.get_material(material_id)
+    if material is None or material["course_id"] != course_id:
+        raise APIError(404, "MATERIAL_NOT_FOUND", f"Material '{material_id}' does not exist in this course.")
+    return material
+
+
+def _course_upload_dir(course_id: str) -> Path:
+    return Path(config.UPLOAD_DIR) / course_id
+
+
+def _retrieve_for_course(course_id: str, query: str) -> list[dict]:
+    """Search one course's material. Fails clearly if nothing is ready yet."""
+    _get_course_or_404(course_id)
+    if storage.count_materials(course_id, status="ready") == 0:
+        raise APIError(409, "NO_MATERIALS",
+                       "This course has no processed material yet. Upload a file and wait for it to finish.")
+    try:
+        return retrieve(query, namespace=course_id)
+    except Exception:
+        log.exception("Retrieval failed for course %s", course_id)
+        raise APIError(502, "SEARCH_ERROR", "Searching your material failed. Please try again later.")
+
+
+def _sources(chunks: list[dict]) -> list[Source]:
+    """One entry per (file, page), in relevance order."""
+    seen, sources = set(), []
+    for chunk in chunks:
+        key = (chunk["source"], chunk["page"])
+        if key not in seen:
+            seen.add(key)
+            sources.append(Source(file=chunk["source"], page=chunk["page"], material_id=chunk.get("material_id")))
+    return sources
+
+
+# --- Courses ---------------------------------------------------------------------
+
+@router.post("/courses", response_model=Course, status_code=status.HTTP_201_CREATED, tags=["courses"])
+def create_course(body: CourseCreate):
+    """Create a course (one subject/exam). Materials and questions belong to a course."""
+    exam_date = body.exam_date.isoformat() if body.exam_date else None
+    return storage.create_course(body.name.strip(), exam_date)
+
+
+@router.get("/courses", response_model=Page[Course], tags=["courses"])
+def list_courses(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100, alias="pageSize")):
+    rows, total = storage.list_courses(offset=(page - 1) * page_size, limit=page_size)
+    return Page[Course](data=rows, pagination=_pagination(page, page_size, total))
+
+
+@router.get("/courses/{course_id}", response_model=Course, responses=NOT_FOUND, tags=["courses"])
+def get_course(course_id: str):
+    return _get_course_or_404(course_id)
+
+
+@router.delete("/courses/{course_id}", status_code=status.HTTP_204_NO_CONTENT,
+               responses={**NOT_FOUND, 409: {"model": ErrorResponse}}, tags=["courses"])
+def delete_course(course_id: str):
+    """Delete a course with all its materials, uploaded files and search data."""
+    _get_course_or_404(course_id)
+    if storage.count_materials(course_id, status="processing") > 0:
+        raise APIError(409, "COURSE_BUSY", "A file in this course is still processing. Try again when it finishes.")
+    delete_namespace(course_id)
+    shutil.rmtree(_course_upload_dir(course_id), ignore_errors=True)
+    storage.delete_course(course_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Materials -------------------------------------------------------------------
+
+@router.post("/courses/{course_id}/materials", response_model=MaterialUploadResponse,
+             status_code=status.HTTP_202_ACCEPTED,
+             responses={**NOT_FOUND, 413: {"model": ErrorResponse}, 415: {"model": ErrorResponse}},
+             tags=["materials"])
+def upload_material(
+    course_id: str,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(description="PDF, TXT, MD, PNG, JPG or JPEG"),
+    material_type: MaterialType = Form(MaterialType.normal, alias="type"),
+):
+    """
+    Upload one file. Returns immediately with **202 Accepted**; processing runs
+    in the background. Poll `GET /v1/jobs/{jobId}` for progress.
+    """
+    _get_course_or_404(course_id)
+
+    filename = Path(file.filename or "upload").name[:255]   # drop any folder path the client sent
+    ext = Path(filename).suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise APIError(415, "UNSUPPORTED_FILE_TYPE",
+                       f"'{ext or 'no extension'}' files are not supported.",
+                       {"supported": sorted(SUPPORTED_EXTENSIONS)})
+
+    # Save under a generated name: two students' "notes.pdf" never collide,
+    # and a crafted filename can't write outside the upload folder.
+    material_id = storage.new_id("mat")
+    dest_dir = _course_upload_dir(course_id)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{material_id}{ext}"
+
+    max_bytes = int(config.MAX_UPLOAD_MB * 1024 * 1024)
+    written = 0
+    with dest.open("wb") as out:
+        while chunk := file.file.read(1024 * 1024):
+            written += len(chunk)
+            if written > max_bytes:
+                break
+            out.write(chunk)
+    if written > max_bytes:
+        dest.unlink(missing_ok=True)
+        raise APIError(413, "FILE_TOO_LARGE", f"Files can be at most {config.MAX_UPLOAD_MB:g} MB.")
+    if written == 0:
+        dest.unlink(missing_ok=True)
+        raise APIError(422, "EMPTY_FILE", "The uploaded file is empty.")
+
+    material = storage.create_material(material_id, course_id, filename, material_type.value)
+    job = storage.create_job("ingest", material_id=material_id)
+    background_tasks.add_task(run_ingest_job, job["id"], material_id, course_id, dest, filename, material_type.value)
+
+    return MaterialUploadResponse(material=Material(**material), job_id=job["id"])
+
+
+@router.get("/courses/{course_id}/materials", response_model=Page[Material], responses=NOT_FOUND, tags=["materials"])
+def list_materials(course_id: str, page: int = Query(1, ge=1),
+                   page_size: int = Query(20, ge=1, le=100, alias="pageSize")):
+    _get_course_or_404(course_id)
+    rows, total = storage.list_materials(course_id, offset=(page - 1) * page_size, limit=page_size)
+    return Page[Material](data=rows, pagination=_pagination(page, page_size, total))
+
+
+@router.get("/courses/{course_id}/materials/{material_id}", response_model=Material,
+            responses=NOT_FOUND, tags=["materials"])
+def get_material(course_id: str, material_id: str):
+    return _get_material_or_404(course_id, material_id)
+
+
+@router.delete("/courses/{course_id}/materials/{material_id}", status_code=status.HTTP_204_NO_CONTENT,
+               responses={**NOT_FOUND, 409: {"model": ErrorResponse}}, tags=["materials"])
+def delete_material(course_id: str, material_id: str):
+    """Delete one file and its search data."""
+    material = _get_material_or_404(course_id, material_id)
+    if material["status"] == "processing":
+        raise APIError(409, "MATERIAL_PROCESSING", "This file is still processing. Try again when it finishes.")
+    delete_vectors_by_prefix(f"{material_id}_", namespace=course_id)
+    for path in _course_upload_dir(course_id).glob(f"{material_id}.*"):
+        path.unlink(missing_ok=True)
+    storage.delete_material(material_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Jobs ------------------------------------------------------------------------
+
+@router.get("/jobs/{job_id}", response_model=Job, responses=NOT_FOUND, tags=["jobs"])
+def get_job(job_id: str):
+    """Progress of a background job. Poll every 1-2 seconds until `succeeded` or `failed`."""
+    job = storage.get_job(job_id)
+    if job is None:
+        raise APIError(404, "JOB_NOT_FOUND", f"Job '{job_id}' does not exist.")
+    return job
+
+
+# --- Studying --------------------------------------------------------------------
+
+STUDY_ERRORS = {**NOT_FOUND, 409: {"model": ErrorResponse, "description": "No processed material yet"},
+                502: {"model": ErrorResponse, "description": "Search or AI provider failed"}}
+
+
+@router.post("/courses/{course_id}/ask", response_model=AskResponse, responses=STUDY_ERRORS, tags=["study"])
+def ask(course_id: str, body: AskRequest):
+    """Answer a question using only this course's material, with sources."""
+    chunks = _retrieve_for_course(course_id, body.question)
+    answer = answer_question(body.question, chunks)
+    return AskResponse(answer=answer, sources=_sources(chunks))
+
+
+@router.post("/courses/{course_id}/problems", response_model=ProblemsResponse, responses=STUDY_ERRORS, tags=["study"])
+def problems(course_id: str, body: ProblemsRequest):
+    """Generate practice problems with solutions on a topic."""
+    chunks = _retrieve_for_course(course_id, body.topic)
+    markdown = generate_problems(chunks, n=body.count, topic=body.topic)
+    return ProblemsResponse(markdown=markdown, sources=_sources(chunks))
+
+
+@router.post("/courses/{course_id}/recap", response_model=RecapResponse, responses=STUDY_ERRORS, tags=["study"])
+def recap(course_id: str, body: RecapRequest):
+    """Generate a dense exam-prep summary of a topic."""
+    chunks = _retrieve_for_course(course_id, body.topic)
+    markdown = recap_topic(body.topic, chunks)
+    return RecapResponse(markdown=markdown, sources=_sources(chunks))

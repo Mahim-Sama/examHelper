@@ -15,3 +15,10 @@ data/processed/
 *.gif
 *.JPEG
 *.bmp
+.venv/
+venv/
+# API data (local database and uploaded files)
+data/app.db
+data/uploads/
+data/recaps/
+.pytest_cache/

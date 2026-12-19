@@ -1,10 +1,7 @@
 # src/retrieval/retriever.py
-import cohere
-from pinecone import Pinecone
-from pinecone_text.sparse import BM25Encoder
+from src.clients import get_cohere, get_index, get_bm25
 from config import (
-    COHERE_API_KEY, COHERE_EMBED_MODEL, COHERE_RERANK_MODEL,
-    PINECONE_API_KEY, PINECONE_HYBRID_INDEX_NAME,
+    COHERE_EMBED_MODEL, COHERE_RERANK_MODEL,
     TOP_K_RETRIEVAL, TOP_K_FETCH, HYBRID_ALPHA
 )
 
@@ -43,6 +40,7 @@ def retrieve(
     top_k: int = TOP_K_RETRIEVAL,
     filter_priority: str | None = None,
     alpha: float = HYBRID_ALPHA,
+    namespace: str = "",
 ) -> list[dict]:
     """
     Hybrid retrieval (dense + BM25 sparse) followed by Cohere reranking.
@@ -64,10 +62,13 @@ def retrieve(
     - Cross-encoders are too slow to run against the full index (millions of chunks)
     - Bi-encoders are fast but approximate
     - Combining them gives you the speed of one and the accuracy of the other
+
+    namespace: Pinecone namespace to search. The API uses one per course;
+               "" is the default namespace used by the CLI.
     """
-    co    = cohere.Client(api_key=COHERE_API_KEY)
-    index = Pinecone(api_key=PINECONE_API_KEY).Index(PINECONE_HYBRID_INDEX_NAME)
-    bm25  = BM25Encoder.default()
+    co    = get_cohere()
+    index = get_index()
+    bm25  = get_bm25()
 
     # --- Stage 1: encode query as dense + sparse ------------------------------
     dense_response = co.embed(
@@ -94,6 +95,7 @@ def retrieve(
         top_k            = TOP_K_FETCH,         # fetch more than we need
         include_metadata = True,
         filter           = pinecone_filter if pinecone_filter else None,
+        namespace        = namespace,
     )
 
     candidates = [
@@ -103,6 +105,7 @@ def retrieve(
             "source":   match["metadata"].get("source", "unknown"),
             "page":     match["metadata"].get("page", "?"),
             "priority": match["metadata"].get("priority", "normal"),
+            "material_id": match["metadata"].get("material_id"),
         }
         for match in results.matches  # type: ignore[union-attr]
     ]

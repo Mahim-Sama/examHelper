@@ -8,38 +8,62 @@ A Retrieval-Augmented Generation (RAG) system for exam preparation. Load your co
 
 1. **Ingest** — Load PDFs, text files, and handwritten note images (OCR). Chunks are embedded with Cohere (dense) and BM25 (sparse), then stored in Pinecone.
 2. **Retrieve** — Hybrid search combines semantic similarity and keyword matching, followed by Cohere cross-encoder reranking.
-3. **Generate** — Claude uses the retrieved context to answer questions, write practice problems, or produce a recap.
+3. **Generate** — An LLM of your choice (Gemini by default; also Groq, OpenRouter, Ollama, or Claude) uses the retrieved context to answer questions, write practice problems, or produce a recap.
 
 ## Prerequisites
 
-- Python 3.11+
-- [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) (for handwritten image ingestion)
-- [Pandoc](https://pandoc.org/) + [MiKTeX](https://miktex.org/) (for PDF recap generation)
-- API keys: **Anthropic**, **Cohere**, **Pinecone**
-
-## Setup
-
-```powershell
-# 1. Activate the virtual environment
-.\.examragenv\Scripts\Activate.ps1
-
-# 2. Install dependencies
-pip install -r requirements.txt
-
-# 3. Create a .env file with your API keys (see Configuration below)
-```
+- API keys: **Cohere**, **Pinecone**, and one LLM provider (a free **Gemini** key from [Google AI Studio](https://aistudio.google.com/) is the default)
+- Either **Docker** (recommended, same setup on every OS), or Python 3.11+ with Tesseract, Pandoc and a LaTeX engine installed locally
 
 ## Configuration
 
-Create a `.env` file in the project root:
+Copy the example file and fill in your keys:
 
-```env
-ANTHROPIC_API_KEY=sk-ant-...
-COHERE_API_KEY=...
-PINECONE_API_KEY=pcsk_...
-PINECONE_INDEX_NAME=exam-rag
-PINECONE_HYBRID_INDEX_NAME=exam-rag-hybrid
+```bash
+cp .env.example .env        # Linux / macOS
+copy .env.example .env      # Windows
 ```
+
+`.env.example` lists every variable with comments. Only the key for the LLM provider you choose is needed. Never commit `.env`.
+
+## Setup
+
+Pick **one** of the three options.
+
+### Option A: Docker (recommended, Linux and Windows)
+
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows) or Docker Engine (Linux), then:
+
+```bash
+docker compose up --build                          # starts the API on http://localhost:8000
+docker compose run --rm examhelper python main.py  # or: the interactive CLI
+```
+
+Tesseract, Pandoc and LaTeX are already inside the image. The `data/` folder is shared with the container, so put materials in `data/raw` and find recap PDFs in `data/recaps`.
+
+### Option B: Linux (without Docker)
+
+```bash
+sudo apt install tesseract-ocr pandoc texlive-xetex texlive-latex-recommended texlive-fonts-recommended lmodern
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+### Option C: Windows (without Docker)
+
+1. Install [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki), [Pandoc](https://pandoc.org/) and [MiKTeX](https://miktex.org/), and tick "add to PATH" in each installer.
+2. In PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python main.py
+```
+
+If `pandoc` or `xelatex` isn't on PATH, set `PANDOC_PATH` / `XELATEX_PATH` in `.env` to the full path of the `.exe`.
 
 Key settings in `config.py` (edit as needed):
 
@@ -50,15 +74,47 @@ Key settings in `config.py` (edit as needed):
 | `TOP_K_FETCH` | `20` | Candidates fetched before reranking |
 | `TOP_K_RETRIEVAL` | `8` | Final chunks returned after reranking |
 | `HYBRID_ALPHA` | `0.75` | Semantic vs. keyword weight (1.0 = fully semantic) |
-| `CLAUDE_MODEL` | `claude-sonnet-4-6` | Claude model used for generation |
+| `LLM_PROVIDERS` | see file | Base URL, key variable and default model per provider |
 
-## Usage
+## HTTP API (for the web and mobile apps)
 
-```powershell
+```bash
+uvicorn src.api.app:app --reload     # without Docker; with Docker: docker compose up
+```
+
+Open **http://localhost:8000/docs** for interactive documentation of every endpoint, with a *Try it out* button. This page is the reference for frontend development.
+
+**Typical flow**
+
+1. `POST /v1/courses` with `{"name": "...", "examDate": "2027-01-15"}` and get the course `id`.
+2. `POST /v1/courses/{id}/materials` (multipart: `file`, `type` = `normal` | `exam_hint`) returns **202** with a `jobId`.
+3. Poll `GET /v1/jobs/{jobId}` every 1-2 s until `status` is `succeeded` (or `failed`, with a user-safe `error`). `progress` goes 0 to 1.
+4. `POST /v1/courses/{id}/ask` `{"question"}`, `/problems` `{"topic", "count"}`, `/recap` `{"topic"}`. Responses contain Markdown with LaTeX math plus `sources` (file and page).
+
+**Conventions**
+
+- All URLs start with `/v1`. JSON fields are camelCase.
+- Errors always look like `{"error": {"code": "COURSE_NOT_FOUND", "message": "...", "details": null}}`. Branch on `code`.
+- Lists are paginated: `?page=1&pageSize=20` returns `{"data": [...], "pagination": {...}}`.
+- If `APP_API_KEY` is set, send `Authorization: Bearer <key>` (not needed for `/v1/health`). Set it before exposing the API beyond your machine.
+- Each course has its own search space; material from one course never appears in another.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests replace Cohere, Pinecone and the LLM with fakes, so they run offline and cost nothing.
+
+## Command-line usage
+
+```bash
 python main.py
 ```
 
-This opens an interactive CLI with five commands:
+The CLI works on the default (shared) search space, separate from API courses. It has five commands:
 
 ### `ingest`
 Load documents into the vector database. Accepts any folder path.
@@ -106,10 +162,25 @@ Check Pinecone index stats and verify that exam-hint filtering is working correc
 ```
 examHelper/
 ├── main.py                  # CLI entry point
+├── tests/                   # pytest API tests (offline, mocked services)
 ├── config.py                # All configurable settings
 ├── requirements.txt
+├── .env.example             # Template for .env (copy to .env)
 ├── .env                     # API keys (not committed)
+├── Dockerfile               # Image with Python, Tesseract, Pandoc, LaTeX
+├── docker-compose.yml       # `docker compose run --rm examhelper`
+├── .gitattributes           # LF line endings on every OS
 ├── src/
+│   ├── api/
+│   │   ├── app.py           # FastAPI app: CORS, errors, health
+│   │   ├── routes.py        # /v1 endpoints
+│   │   ├── schemas.py       # Request/response contract (shown in /docs)
+│   │   ├── errors.py        # Shared error format
+│   │   └── security.py      # Optional API key
+│   ├── services/
+│   │   └── ingest.py        # Background ingestion job
+│   ├── clients.py           # Shared Cohere / Pinecone / BM25 clients
+│   ├── storage.py           # SQLite: courses, materials, jobs
 │   ├── ingestion/
 │   │   ├── loader.py        # Load PDFs, text, images (OCR)
 │   │   ├── chunker.py       # Split documents into overlapping chunks
@@ -118,6 +189,7 @@ examHelper/
 │   │   └── retriever.py     # Hybrid search + cross-encoder reranking
 │   └── generation/
 │       ├── generator.py     # Ask / problems / recap logic
+│       ├── llm.py           # Provider-agnostic LLM client
 │       └── prompts.py       # Claude system prompts
 └── data/
     ├── raw/                 # Input: course documents
@@ -125,19 +197,33 @@ examHelper/
     └── recaps/              # Output: generated recap PDFs
 ```
 
+### LLM providers
+
+| `LLM_PROVIDER` | Default model | Key variable | Notes |
+|---|---|---|---|
+| `gemini` | `gemini-3.8-flash` | `GEMINI_API_KEY` | Free tier available. Free-tier prompts may be used by Google to improve its products. |
+| `groq` | `qwen/qwen3.8-27b` | `GROQ_API_KEY` | Free tier: 100 requests/day, 8K tokens/min. |
+| `openrouter` | `google/gemma-4-31b-it:free` | `OPENROUTER_API_KEY` | Free models: 50 requests/day (1,000/day after a one-time $10 credit purchase). |
+| `ollama` | `gemma4` | none | Runs locally; no limits. |
+| `anthropic` | `claude-sonnet-4-6` | `ANTHROPIC_API_KEY` | Paid. |
+
+Free-tier limits change often; check each provider's pricing page.
+
 ## Rate Limiting
 
 - **Cohere**: Automatically pauses ingestion when approaching the 90K tokens/60s limit.
-- **Anthropic**: Retries on overload (529) with exponential backoff, up to 5 attempts.
+- **LLM providers**: Retries on rate-limit / overload responses (429, 5xx), honouring `Retry-After`, up to 5 attempts.
 
 ## Dependencies
 
 | Package | Purpose |
 |---|---|
-| `anthropic` / `langchain-anthropic` | Claude LLM generation |
+| `httpx` | Calls Gemini / Groq / OpenRouter / Ollama |
+| `anthropic` | Claude (optional provider) |
 | `cohere` / `langchain-cohere` | Embeddings and reranking |
 | `pinecone` / `pinecone-text` | Vector storage and hybrid search |
 | `pymupdf` | PDF text extraction |
 | `pytesseract` + `Pillow` | Handwritten note OCR |
 | `rich` | CLI formatting |
+| `fastapi` / `uvicorn` / `python-multipart` | HTTP API, server, file uploads |
 | `python-dotenv` | `.env` loading |

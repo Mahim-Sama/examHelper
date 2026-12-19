@@ -1,0 +1,69 @@
+# src/api/app.py
+"""
+FastAPI application: the HTTP API the web and mobile apps call.
+
+Run locally:
+    uvicorn src.api.app:app --reload
+Then open http://localhost:8000/docs for interactive documentation.
+"""
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+import config
+from src import storage
+from .errors import register_error_handlers
+from .routes import router
+from .schemas import Health
+
+API_VERSION = "0.1.0"
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Runs once at startup (before the first request).
+    storage.init_db()
+    Path(config.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+    yield
+    # Code after `yield` would run at shutdown.
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="ExamHelper API",
+        version=API_VERSION,
+        description=(
+            "Backend for the ExamHelper web and mobile apps.\n\n"
+            "**Flow:** create a course → upload materials (poll the job until it succeeds) → "
+            "ask questions, generate problems or recaps.\n\n"
+            "**Errors** always look like `{\"error\": {\"code\", \"message\", \"details\"}}`. "
+            "Branch on `code`.\n\n"
+            "**Auth:** if the server has `APP_API_KEY` set, click *Authorize* and paste it."
+        ),
+        lifespan=lifespan,
+    )
+
+    # CORS: browsers block calls from a web page to a different domain unless
+    # the API allows that domain. Mobile apps aren't affected by CORS.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=config.CORS_ORIGINS,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    register_error_handlers(app)
+
+    @app.get("/v1/health", response_model=Health, tags=["health"])
+    def health():
+        """Is the server up? No API key needed. Also shows which LLM is configured."""
+        return Health(version=API_VERSION, llm_provider=config.LLM_PROVIDER, llm_model=config.LLM_MODEL)
+
+    app.include_router(router)
+    return app
+
+
+app = create_app()
