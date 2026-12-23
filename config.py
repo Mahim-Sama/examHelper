@@ -118,6 +118,21 @@ if CREDIT_MARKUP < 1:
 SIGNUP_CREDITS      = int(os.getenv("SIGNUP_CREDITS") or "50")   # free, once per account
 MAX_UPLOADS_PER_DAY = int(os.getenv("MAX_UPLOADS_PER_DAY") or "20")   # uploads are free but cost us
 
+# --- Payments -----------------------------------------------------------------
+# PLACEHOLDER prices, in the smallest unit (500 = 5.00). Decide the real ones
+# before launch. The dictionary key is a stable ID the apps send; never rename one.
+CREDIT_PACKS = {
+    "starter":  {"name": "Starter",  "credits": 5_000,  "prices": {"aud": 800,  "gbp": 400,  "usd": 500,  "eur": 500}},
+    "standard": {"name": "Standard", "credits": 10_000, "prices": {"aud": 1600, "gbp": 800,  "usd": 1000, "eur": 1000}},
+    "large":    {"name": "Large",    "credits": 25_000, "prices": {"aud": 3900, "gbp": 2000, "usd": 2500, "eur": 2500}},
+}
+STRIPE_SECRET_KEY     = os.getenv("STRIPE_SECRET_KEY", "")
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+# Let Stripe work out VAT/GST/sales tax. Needs tax registrations set up in Stripe first.
+STRIPE_TAX   = os.getenv("STRIPE_TAX", "false").strip().lower() in ("1", "true", "yes", "on")
+# Web app address; students return here after paying.
+FRONTEND_URL = (os.getenv("FRONTEND_URL") or "http://localhost:3000").rstrip("/")
+
 # --- Chatbot ------------------------------------------------------------------
 GATEKEEPER_MODEL    = "claude-mini"   # from MODELS; decides if a message is academic. We pay for it.
 CHAT_HISTORY_TOKENS = 4000            # how much earlier conversation is resent with each message

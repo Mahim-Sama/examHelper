@@ -54,7 +54,8 @@ Accounts, academic chatbot and prepaid credits. Runs on fake services until real
 - [x] Stage 3: model catalogue (`MODELS` in `config.py`), credit ledger, hold then charge per request, daily upload limit. (`src/services/credits.py`, done 2026-12-24; still to test with a real OpenRouter key)
 - [x] Stage 4: academic-only chatbot with streaming, course material optional; gatekeeper model + tutor prompt + rate limits. (`src/services/chat.py`, `src/services/academic.py`, done 2026-12-24)
 - [ ] With a real OpenRouter key: run `scripts/check_academic_filter.py`, try every model once, tune `CHAT_MIN_RELEVANCE`.
-- [ ] Stage 5: Stripe credit packs; credit added only by verified webhook.
+- [x] Stage 5: Stripe credit packs; credit added only by verified webhook; refunds and disputes take credits back. (`src/services/payments.py`, done 2026-12-24)
+- [ ] Decide real pack prices (`CREDIT_PACKS` in `config.py` holds placeholders) and test with a Stripe test-mode account.
 - [ ] Stage 6: before launch: Postgres, production keys, pinned versions, provider terms, tax, GDPR (deletion, export, EU data region), refunds.
 - [ ] Stage 7: iOS/Android after the web launch; check in-app purchase rules.
 

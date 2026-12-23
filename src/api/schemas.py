@@ -246,3 +246,54 @@ class ChatMessage(APIModel):
 
 class ChatMessageSent(ChatMessage):
     balance: int = Field(description="Credits left.")
+
+
+# --- Payments --------------------------------------------------------------------
+
+class Currency(str, Enum):
+    aud = "aud"
+    gbp = "gbp"
+    usd = "usd"
+    eur = "eur"
+
+
+class CreditPack(APIModel):
+    id: str = Field(examples=["starter"])
+    name: str
+    credits: int
+    prices: dict[Currency, int] = Field(description="Smallest unit: 500 means 5.00.")
+
+
+class CreditPackList(APIModel):
+    data: list[CreditPack]
+
+
+class PurchaseCreate(APIModel):
+    pack_id: str = Field(examples=["starter"])
+    currency: Currency
+
+
+class PurchaseStatus(str, Enum):
+    pending            = "pending"
+    paid               = "paid"
+    expired            = "expired"
+    failed             = "failed"
+    partially_refunded = "partially_refunded"
+    refunded           = "refunded"
+    disputed           = "disputed"
+
+
+class Purchase(APIModel):
+    id: str
+    pack_id: str
+    credits: int
+    currency: Currency
+    amount: int = Field(description="Smallest unit, before any tax added at checkout.")
+    status: PurchaseStatus
+    created_at: str
+    paid_at: str | None
+
+
+class PurchaseCreated(APIModel):
+    purchase: Purchase
+    checkout_url: str = Field(description="Send the student here to pay.")

@@ -14,12 +14,15 @@ Vectors are NOT stored here; they live in Pinecone. This file only tracks
 which courses and files exist and what state their processing is in.
 """
 import json
+import logging
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import config
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -34,7 +37,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS credit_ledger (
     id             TEXT PRIMARY KEY,
     user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    kind           TEXT NOT NULL,        -- grant | hold | release | charge (later: purchase, refund)
+    kind           TEXT NOT NULL,        -- grant | hold | release | charge | purchase | refund | refund_reversed
     amount         INTEGER NOT NULL,     -- + adds credit, - takes it
     reference      TEXT NOT NULL,        -- what caused it, e.g. the request ID
     model          TEXT,
@@ -49,7 +52,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_user ON credit_ledger(user_id);
 -- doesn't reset the limit.
 CREATE TABLE IF NOT EXISTS usage_log (
     user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    action      TEXT NOT NULL,           -- upload | chat
+    action      TEXT NOT NULL,           -- upload | chat | purchase
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_usage_log ON usage_log(user_id, action, created_at);
@@ -114,6 +117,34 @@ CREATE TABLE IF NOT EXISTS chat_turns (
 );
 -- At most one message per chat can be waiting for its reply.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_one_pending ON chat_turns(chat_id) WHERE status = 'pending';
+
+-- No ON DELETE CASCADE: payment records usually have to be kept for tax, even
+-- after an account is closed.
+CREATE TABLE IF NOT EXISTS purchases (
+    id               TEXT PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES users(id),
+    pack_id          TEXT NOT NULL,
+    credits          INTEGER NOT NULL,
+    currency         TEXT NOT NULL,
+    amount           INTEGER NOT NULL,   -- smallest unit, e.g. cents, before tax
+    provider         TEXT NOT NULL,      -- fake | stripe (later: apple, google)
+    checkout_ref     TEXT,               -- the provider's checkout ID
+    payment_ref      TEXT,               -- the provider's payment ID, once paid
+    status           TEXT NOT NULL,      -- pending | paid | expired | failed | partially_refunded | refunded | disputed
+    credits_to_undo  INTEGER NOT NULL DEFAULT 0,   -- owed back because of refunds
+    disputed         INTEGER NOT NULL DEFAULT 0,
+    credits_undone   INTEGER NOT NULL DEFAULT 0,   -- actually taken back so far
+    created_at       TEXT NOT NULL,
+    paid_at          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_purchases_user ON purchases(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_payment ON purchases(payment_ref);
+
+-- Payment messages already handled, so a repeat does nothing.
+CREATE TABLE IF NOT EXISTS payment_events (
+    id          TEXT PRIMARY KEY,
+    created_at  TEXT NOT NULL
+);
 """
 
 
@@ -488,3 +519,116 @@ def list_turns(chat_id: str, offset: int, limit: int) -> tuple[list[dict], int]:
 def recent_turns(chat_id: str, limit: int) -> list[dict]:
     """The last answered turns, oldest first."""
     return list_turns(chat_id, 0, limit)[0][::-1]
+
+
+# --- Purchases -------------------------------------------------------------------
+# Functions taking event_id do nothing if that event was already handled. The
+# event is recorded in the same transaction as its effect, so a crash in
+# between undoes both and the provider's next attempt works normally.
+
+def create_purchase(user_id: str, pack_id: str, credits: int, currency: str, amount: int, provider: str) -> dict:
+    purchase_id = new_id("pur")
+    with _db() as conn:
+        conn.execute(
+            """INSERT INTO purchases (id, user_id, pack_id, credits, currency, amount, provider, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)""",
+            (purchase_id, user_id, pack_id, credits, currency, amount, provider, _now()),
+        )
+    return get_purchase(purchase_id)
+
+
+def get_purchase(purchase_id: str) -> dict | None:
+    """Not limited to one user; callers showing it to a student must check user_id."""
+    with _db() as conn:
+        row = conn.execute("SELECT * FROM purchases WHERE id = ?", (purchase_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_purchases(user_id: str, offset: int, limit: int) -> tuple[list[dict], int]:
+    with _db() as conn:
+        return _page(conn, "SELECT * FROM purchases WHERE user_id = ? ORDER BY rowid DESC",
+                     "SELECT COUNT(*) FROM purchases WHERE user_id = ?", (user_id,), offset, limit)
+
+
+def set_checkout_ref(purchase_id: str, checkout_ref: str) -> None:
+    with _db() as conn:
+        conn.execute("UPDATE purchases SET checkout_ref = ? WHERE id = ?", (checkout_ref, purchase_id))
+
+
+def _is_new_event(conn, event_id: str) -> bool:
+    return conn.execute("INSERT INTO payment_events (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING",
+                        (event_id, _now())).rowcount == 1
+
+
+def complete_purchase(event_id: str, purchase_id: str, checkout_ref: str, payment_ref: str,
+                      currency: str, amount: int) -> None:
+    """The money arrived: add the credits, once."""
+    with _db() as conn:
+        if not _is_new_event(conn, event_id):
+            return
+        # The details must match what we asked for. paid_at IS NULL also stops a
+        # second, different event from paying out the same purchase again.
+        updated = conn.execute(
+            """UPDATE purchases SET status = 'paid', payment_ref = ?, paid_at = ?
+               WHERE id = ? AND checkout_ref = ? AND currency = ? AND amount = ? AND paid_at IS NULL""",
+            (payment_ref, _now(), purchase_id, checkout_ref, currency, amount),
+        ).rowcount
+        if not updated:
+            log.error("Payment %s not credited: purchase %s is already paid or does not match", payment_ref, purchase_id)
+            return
+        purchase = conn.execute("SELECT * FROM purchases WHERE id = ?", (purchase_id,)).fetchone()
+        _change_balance(conn, purchase["user_id"], "purchase", purchase["credits"], reference=purchase_id)
+
+
+def close_purchase(event_id: str, purchase_id: str, status: str) -> None:
+    """The checkout expired or failed. Never touches a paid purchase."""
+    with _db() as conn:
+        if _is_new_event(conn, event_id):
+            conn.execute("UPDATE purchases SET status = ? WHERE id = ? AND paid_at IS NULL", (status, purchase_id))
+
+
+def apply_refund(event_id: str, payment_ref: str, paid: int, refunded: int) -> bool:
+    """Take back credits in proportion to the money refunded so far. False if the payment is unknown."""
+    with _db() as conn:
+        purchase = conn.execute("SELECT * FROM purchases WHERE payment_ref = ?", (payment_ref,)).fetchone()
+        if purchase is None:
+            return False
+        if _is_new_event(conn, event_id):
+            # MAX: "refunded" is a running total, and events can arrive out of order.
+            conn.execute("UPDATE purchases SET credits_to_undo = MAX(credits_to_undo, ?) WHERE id = ?",
+                         (purchase["credits"] * refunded // paid, purchase["id"]))
+            _undo_credits(conn, purchase["id"], event_id)
+    return True
+
+
+def set_disputed(event_id: str, payment_ref: str, disputed: bool) -> None:
+    """The student's bank pulled the money back (True), or returned it to us (False)."""
+    with _db() as conn:
+        purchase = conn.execute("SELECT id FROM purchases WHERE payment_ref = ?", (payment_ref,)).fetchone()
+        if purchase is None:
+            log.warning("Dispute for unknown payment %s", payment_ref)
+        elif _is_new_event(conn, event_id):
+            conn.execute("UPDATE purchases SET disputed = ? WHERE id = ?", (int(disputed), purchase["id"]))
+            _undo_credits(conn, purchase["id"], event_id)
+
+
+def _undo_credits(conn, purchase_id: str, event_id: str) -> None:
+    """Move the balance to match the purchase's refunds and disputes."""
+    p      = conn.execute("SELECT * FROM purchases WHERE id = ?", (purchase_id,)).fetchone()
+    target = p["credits"] if p["disputed"] else p["credits_to_undo"]
+    change = target - p["credits_undone"]
+    if change > 0:
+        balance = conn.execute("SELECT balance FROM users WHERE id = ?", (p["user_id"],)).fetchone()[0]
+        if balance < change:
+            log.warning("Purchase %s: %s credits to take back but only %s left", purchase_id, change, balance)
+            change = balance   # already spent; a balance never goes below zero
+    if change:
+        _change_balance(conn, p["user_id"], "refund" if change > 0 else "refund_reversed", -change, reference=event_id)
+    if p["disputed"]:
+        status = "disputed"
+    elif p["credits_to_undo"] >= p["credits"]:
+        status = "refunded"
+    else:
+        status = "partially_refunded" if p["credits_to_undo"] else "paid"
+    conn.execute("UPDATE purchases SET credits_undone = credits_undone + ?, status = ? WHERE id = ?",
+                 (change, status, purchase_id))

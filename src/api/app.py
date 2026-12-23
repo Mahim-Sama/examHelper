@@ -15,6 +15,7 @@ import config
 from src import storage
 from .errors import register_error_handlers
 from .chat_routes import router as chat_router
+from .payment_routes import public_router, router as payment_router
 from .routes import router
 from .schemas import Health
 
@@ -32,6 +33,9 @@ async def lifespan(app: FastAPI):
         if config.APP_ENV == "production":
             raise RuntimeError("FAKE_SERVICES must be off when APP_ENV=production.")
         log.warning("FAKE_SERVICES is on: replies and search results are canned test data.")
+    if config.APP_ENV == "production" and "_test_" in config.STRIPE_SECRET_KEY:
+        # Anyone could "buy" credits with Stripe's public test card numbers.
+        raise RuntimeError("STRIPE_SECRET_KEY is a test key but APP_ENV=production.")
     storage.init_db()
     Path(config.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
     yield
@@ -76,6 +80,8 @@ def create_app() -> FastAPI:
 
     app.include_router(router)
     app.include_router(chat_router)
+    app.include_router(payment_router)
+    app.include_router(public_router)
     return app
 
 

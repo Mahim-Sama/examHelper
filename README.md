@@ -115,6 +115,19 @@ Open **http://localhost:8000/docs** for interactive documentation of every endpo
 
 With a real key, measure the academic filter before launch and after changing its prompt or model: `python scripts/check_academic_filter.py`.
 
+**Buying credits**
+
+1. `GET /v1/credit-packs` lists packs. Prices are in the smallest unit (500 = 5.00).
+2. `POST /v1/purchases` with `{"packId", "currency"}` returns a `checkoutUrl`. Send the student there.
+3. They come back to `{FRONTEND_URL}/credits/success?purchaseId=...` or `/credits/cancelled?purchaseId=...`; the web app needs both pages.
+4. On the success page, poll `GET /v1/purchases/{id}` until `status` is `paid`, then refresh the balance. Reaching that page is not proof of payment; only Stripe's message to the backend adds credits.
+
+In test mode, `checkoutUrl` is a test page with *Pay* and *Cancel* buttons, and no money moves.
+
+To try Stripe's own test mode, set `FAKE_SERVICES=false` and a `sk_test_...` key (you also need Supabase for login), then run `stripe listen --forward-to localhost:8000/v1/webhooks/stripe` and copy the `whsec_...` value it prints into `STRIPE_WEBHOOK_SECRET`. On a real server, add the webhook in Stripe's dashboard with these events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`.
+
+Refunds are made in Stripe's dashboard; the matching credits are removed automatically, as far as the student still has them.
+
 **Conventions**
 
 - All URLs start with `/v1`. JSON fields are camelCase.
@@ -203,11 +216,13 @@ examHelper/
 │   │   ├── routes.py        # /v1 endpoints
 │   │   ├── schemas.py       # Request/response contract (shown in /docs)
 │   │   ├── errors.py        # Shared error format
+│   │   ├── payment_routes.py # Credit packs, purchases, Stripe webhook
 │   │   ├── chat_routes.py   # /v1/chats endpoints, streaming
 │   │   └── security.py      # Checks login tokens
 │   ├── services/
 │   │   ├── academic.py      # Gatekeeper: is this message academic?
 │   │   ├── chat.py          # One chatbot message, start to finish
+│   │   ├── payments.py      # Stripe checkout and webhook handling
 │   │   ├── credits.py       # Charging students for AI replies
 │   │   └── ingest.py        # Background ingestion job
 │   ├── fakes.py             # Canned data when FAKE_SERVICES=true
@@ -259,4 +274,5 @@ Free-tier limits change often; check each provider's pricing page.
 | `rich` | CLI formatting |
 | `fastapi` / `uvicorn` / `python-multipart` | HTTP API, server, file uploads |
 | `PyJWT[crypto]` | Checks Supabase login tokens |
+| `stripe` | Payments |
 | `python-dotenv` | `.env` loading |
