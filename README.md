@@ -102,6 +102,19 @@ Open **http://localhost:8000/docs** for interactive documentation of every endpo
 - In test mode, users start with 1000 credits; log in as `dev-broke` to see the "no credits" screen.
 - Uploads are free, up to `MAX_UPLOADS_PER_DAY` (then `429 UPLOAD_LIMIT_REACHED`).
 
+**Chatbot**
+
+1. `POST /v1/chats` with `{}` or `{"courseId": "..."}`. The course is optional.
+2. `POST /v1/chats/{id}/messages` with `{"content", "model", "clientMessageId"}`. Make a new random `clientMessageId` for each message, and reuse it only to retry that message: a retry is never charged twice.
+3. For a typing effect use `POST /v1/chats/{id}/messages/stream` with the same body. It sends `delta` events, then `done` or `error`. Read it with `fetch`; the browser's `EventSource` can't send a POST or a login header.
+
+- `reply.kind` is `answer`, `redirect` (not academic) or `support` (the student may need help). Redirect and support replies are free.
+- `reply.grounded` is false when the answer is general knowledge rather than the student's material. Show that to the student.
+- Limits: `CHAT_PER_MINUTE` and `CHAT_PER_DAY` (then `429 RATE_LIMITED`). A chat answers one message at a time (`409 CHAT_BUSY`).
+- In test mode, a message containing "movie" shows a redirect and "hopeless" shows the support reply.
+
+With a real key, measure the academic filter before launch and after changing its prompt or model: `python scripts/check_academic_filter.py`.
+
 **Conventions**
 
 - All URLs start with `/v1`. JSON fields are camelCase.
@@ -175,6 +188,7 @@ Check Pinecone index stats and verify that exam-hint filtering is working correc
 ```
 examHelper/
 ├── main.py                  # CLI entry point
+├── scripts/                 # check_academic_filter.py (needs a real key)
 ├── tests/                   # pytest API tests (offline, mocked services)
 ├── config.py                # All configurable settings
 ├── requirements.txt
@@ -189,8 +203,11 @@ examHelper/
 │   │   ├── routes.py        # /v1 endpoints
 │   │   ├── schemas.py       # Request/response contract (shown in /docs)
 │   │   ├── errors.py        # Shared error format
+│   │   ├── chat_routes.py   # /v1/chats endpoints, streaming
 │   │   └── security.py      # Checks login tokens
 │   ├── services/
+│   │   ├── academic.py      # Gatekeeper: is this message academic?
+│   │   ├── chat.py          # One chatbot message, start to finish
 │   │   ├── credits.py       # Charging students for AI replies
 │   │   └── ingest.py        # Background ingestion job
 │   ├── fakes.py             # Canned data when FAKE_SERVICES=true

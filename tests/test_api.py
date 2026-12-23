@@ -36,7 +36,7 @@ def fake(monkeypatch, tmp_path):
              "material_id": "mat_x", "score": 0.8},
         ]
 
-    def fake_chat(messages, model_id, max_tokens):
+    def fake_chat(messages, model_id, max_tokens, on_text=None):
         calls["llm"].append({"system": messages[0]["content"], "user": messages[-1]["content"], "model": model_id})
         return LLMResult("**Answer** with $x^2$", 1000, 200, Decimal("0.002"))   # 3 credits at 1.5x
 

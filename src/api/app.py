@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import config
 from src import storage
 from .errors import register_error_handlers
+from .chat_routes import router as chat_router
 from .routes import router
 from .schemas import Health
 
@@ -44,7 +45,7 @@ def create_app() -> FastAPI:
         description=(
             "Backend for the ExamHelper web and mobile apps.\n\n"
             "**Flow:** create a course → upload materials (poll the job until it succeeds) → "
-            "ask questions, generate problems or recaps.\n\n"
+            "ask questions, generate problems or recaps. The chatbot (`/v1/chats`) also works without a course.\n\n"
             "**Errors** always look like `{\"error\": {\"code\", \"message\", \"details\"}}`. "
             "Branch on `code`.\n\n"
             "**Credits:** AI replies cost credits and return `creditsUsed` and `balance`. Too few gives "
@@ -74,6 +75,7 @@ def create_app() -> FastAPI:
                       fake_services=config.FAKE_SERVICES)
 
     app.include_router(router)
+    app.include_router(chat_router)
     return app
 
 

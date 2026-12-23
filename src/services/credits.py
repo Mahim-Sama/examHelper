@@ -14,6 +14,7 @@ rounding errors (0.1 + 0.2 is not exactly 0.3).
 """
 import logging
 from dataclasses import dataclass
+from typing import Callable
 from decimal import ROUND_CEILING, Decimal
 import config
 from src import storage
@@ -50,7 +51,8 @@ def require_some_credit(user_id: str) -> None:
         raise InsufficientCredits(balance, 1)
 
 
-def run_paid(user_id: str, model_id: str, messages: list[dict], max_tokens: int) -> PaidReply:
+def run_paid(user_id: str, model_id: str, messages: list[dict], max_tokens: int,
+             on_text: Callable[[str], None] | None = None) -> PaidReply:
     """Call a model and charge the student for it."""
     most = to_credits(cost_of(model_id, estimate_tokens(messages), max_tokens))
     ref  = storage.new_id("req")
@@ -58,7 +60,7 @@ def run_paid(user_id: str, model_id: str, messages: list[dict], max_tokens: int)
         raise InsufficientCredits(storage.get_balance(user_id), most)
 
     try:
-        result = chat(messages, model_id, max_tokens)
+        result = chat(messages, model_id, max_tokens, on_text)
     except BaseException:
         storage.release_hold(ref)
         raise

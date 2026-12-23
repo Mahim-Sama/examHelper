@@ -118,6 +118,13 @@ if CREDIT_MARKUP < 1:
 SIGNUP_CREDITS      = int(os.getenv("SIGNUP_CREDITS") or "50")   # free, once per account
 MAX_UPLOADS_PER_DAY = int(os.getenv("MAX_UPLOADS_PER_DAY") or "20")   # uploads are free but cost us
 
+# --- Chatbot ------------------------------------------------------------------
+GATEKEEPER_MODEL    = "claude-mini"   # from MODELS; decides if a message is academic. We pay for it.
+CHAT_HISTORY_TOKENS = 4000            # how much earlier conversation is resent with each message
+CHAT_MIN_RELEVANCE  = 0.3             # rerank score a note needs to be used; tune with real data
+CHAT_PER_MINUTE     = int(os.getenv("CHAT_PER_MINUTE") or "10")    # messages per student
+CHAT_PER_DAY        = int(os.getenv("CHAT_PER_DAY") or "300")
+
 # Retrieval settings
 TOP_K_RETRIEVAL     = 8     # final number of chunks passed to the LLM after reranking
 

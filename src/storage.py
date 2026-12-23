@@ -13,6 +13,7 @@ makes that swap local.
 Vectors are NOT stored here; they live in Pinecone. This file only tracks
 which courses and files exist and what state their processing is in.
 """
+import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -44,12 +45,14 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_user ON credit_ledger(user_id);
 
--- Kept separately from materials so that deleting a file doesn't reset the limit.
-CREATE TABLE IF NOT EXISTS upload_log (
+-- For rate limits. Kept separately from materials and chats, so deleting those
+-- doesn't reset the limit.
+CREATE TABLE IF NOT EXISTS usage_log (
     user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action      TEXT NOT NULL,           -- upload | chat
     created_at  TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_upload_log_user ON upload_log(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_usage_log ON usage_log(user_id, action, created_at);
 
 CREATE TABLE IF NOT EXISTS courses (
     id          TEXT PRIMARY KEY,
@@ -83,6 +86,34 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chats (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    course_id   TEXT REFERENCES courses(id) ON DELETE SET NULL,   -- optional
+    title       TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chats_user ON chats(user_id, updated_at);
+
+-- One row = the student's message and its reply.
+CREATE TABLE IF NOT EXISTS chat_turns (
+    id                 TEXT PRIMARY KEY,
+    chat_id            TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    client_message_id  TEXT NOT NULL,    -- chosen by the app, makes retries safe
+    content            TEXT NOT NULL,
+    status             TEXT NOT NULL,    -- pending | done | failed
+    kind               TEXT,             -- answer | redirect | support
+    answer             TEXT,
+    model              TEXT,
+    sources            TEXT,             -- JSON list of {source, page, material_id}
+    credits_used       INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL,
+    UNIQUE (chat_id, client_message_id)
+);
+-- At most one message per chat can be waiting for its reply.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_one_pending ON chat_turns(chat_id) WHERE status = 'pending';
 """
 
 
@@ -127,6 +158,7 @@ def init_db() -> None:
             (msg, _now()),
         )
         conn.execute("UPDATE materials SET status='failed', error=? WHERE status='processing'", (msg,))
+        conn.execute("UPDATE chat_turns SET status='failed' WHERE status='pending'")
         # Requests cut off by a crash never finished: give their credits back.
         # (Assumes one server process, like the job cleanup above.)
         for hold in conn.execute(
@@ -236,14 +268,20 @@ def settle_hold(reference: str, used: int, input_tokens: int, output_tokens: int
         return conn.execute("SELECT balance FROM users WHERE id = ?", (hold["user_id"],)).fetchone()[0]
 
 
-def record_upload(user_id: str, daily_limit: int) -> bool:
-    """Count an upload. False if the user already reached the limit in the last 24 hours."""
-    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+def record_usage(user_id: str, action: str, limits: list[tuple[int, int]]) -> bool:
+    """
+    Count one use of an action, unless it would break a limit.
+    limits: (how many, in how many seconds), e.g. [(10, 60), (300, 86400)].
+    """
+    now, checks, params = datetime.now(timezone.utc), [], []
+    for allowed, seconds in limits:
+        since = (now - timedelta(seconds=seconds)).isoformat(timespec="seconds")
+        checks.append("(SELECT COUNT(*) FROM usage_log WHERE user_id = ? AND action = ? AND created_at > ?) < ?")
+        params += [user_id, action, since, allowed]
     with _db() as conn:
         return conn.execute(
-            """INSERT INTO upload_log (user_id, created_at) SELECT ?, ?
-               WHERE (SELECT COUNT(*) FROM upload_log WHERE user_id = ? AND created_at > ?) < ?""",
-            (user_id, _now(), user_id, since, daily_limit),
+            f"INSERT INTO usage_log (user_id, action, created_at) SELECT ?, ?, ? WHERE {' AND '.join(checks)}",
+            (user_id, action, _now(), *params),
         ).rowcount == 1
 
 
@@ -356,3 +394,97 @@ def update_job(job_id: str, **fields) -> None:
     if fields:
         fields["updated_at"] = _now()
     _update("jobs", {"status", "progress", "error", "updated_at"}, job_id, fields)
+
+
+# --- Chats -----------------------------------------------------------------------
+
+def create_chat(user_id: str, course_id: str | None, title: str | None) -> dict:
+    now  = _now()
+    chat = {"id": new_id("cht"), "user_id": user_id, "course_id": course_id, "title": title,
+            "created_at": now, "updated_at": now}
+    with _db() as conn:
+        conn.execute(
+            """INSERT INTO chats (id, user_id, course_id, title, created_at, updated_at)
+               VALUES (:id, :user_id, :course_id, :title, :created_at, :updated_at)""",
+            chat,
+        )
+    return chat
+
+
+def get_chat(chat_id: str, user_id: str) -> dict | None:
+    with _db() as conn:
+        row = conn.execute("SELECT * FROM chats WHERE id = ? AND user_id = ?", (chat_id, user_id)).fetchone()
+    return dict(row) if row else None
+
+
+def list_chats(user_id: str, offset: int, limit: int) -> tuple[list[dict], int]:
+    with _db() as conn:
+        return _page(conn, "SELECT * FROM chats WHERE user_id = ? ORDER BY updated_at DESC, rowid DESC",
+                     "SELECT COUNT(*) FROM chats WHERE user_id = ?", (user_id,), offset, limit)
+
+
+def delete_chat(chat_id: str) -> bool:
+    """False if a message in it is still being answered."""
+    with _db() as conn:
+        return conn.execute(
+            """DELETE FROM chats WHERE id = ? AND NOT EXISTS
+               (SELECT 1 FROM chat_turns WHERE chat_id = chats.id AND status = 'pending')""",
+            (chat_id,),
+        ).rowcount == 1
+
+
+def find_turn(chat_id: str, client_message_id: str) -> dict | None:
+    with _db() as conn:
+        row = conn.execute("SELECT * FROM chat_turns WHERE chat_id = ? AND client_message_id = ?",
+                           (chat_id, client_message_id)).fetchone()
+    return dict(row) if row else None
+
+
+def begin_turn(chat_id: str, client_message_id: str, content: str) -> dict | None:
+    """Record a new message, or restart a failed one. None if the chat is busy."""
+    try:
+        with _db() as conn:
+            started = conn.execute(
+                """INSERT INTO chat_turns (id, chat_id, client_message_id, content, status, created_at)
+                   VALUES (?, ?, ?, ?, 'pending', ?)
+                   ON CONFLICT (chat_id, client_message_id)
+                   DO UPDATE SET status = 'pending' WHERE status = 'failed'""",
+                (new_id("msg"), chat_id, client_message_id, content, _now()),
+            ).rowcount
+    except sqlite3.IntegrityError:   # another message in this chat is pending
+        return None
+    return find_turn(chat_id, client_message_id) if started else None
+
+
+def finish_turn(turn_id: str, kind: str, answer: str, model: str | None = None,
+                sources: list[dict] | None = None, credits_used: int = 0) -> dict:
+    """Save the reply. The first message also becomes the title of an untitled chat."""
+    kept = [{"source": c["source"], "page": c["page"], "material_id": c.get("material_id")} for c in sources or []]
+    with _db() as conn:
+        conn.execute(
+            """UPDATE chat_turns SET status = 'done', kind = ?, answer = ?, model = ?, sources = ?, credits_used = ?
+               WHERE id = ?""",
+            (kind, answer, model, json.dumps(kept), credits_used, turn_id),
+        )
+        turn = dict(conn.execute("SELECT * FROM chat_turns WHERE id = ?", (turn_id,)).fetchone())
+        title = " ".join(turn["content"].split())[:60]
+        conn.execute("UPDATE chats SET updated_at = ?, title = COALESCE(title, ?) WHERE id = ?",
+                     (_now(), title, turn["chat_id"]))
+    return turn
+
+
+def fail_turn(turn_id: str) -> None:
+    with _db() as conn:
+        conn.execute("UPDATE chat_turns SET status = 'failed' WHERE id = ? AND status = 'pending'", (turn_id,))
+
+
+def list_turns(chat_id: str, offset: int, limit: int) -> tuple[list[dict], int]:
+    """Answered turns, newest first."""
+    with _db() as conn:
+        return _page(conn, "SELECT * FROM chat_turns WHERE chat_id = ? AND status = 'done' ORDER BY rowid DESC",
+                     "SELECT COUNT(*) FROM chat_turns WHERE chat_id = ? AND status = 'done'", (chat_id,), offset, limit)
+
+
+def recent_turns(chat_id: str, limit: int) -> list[dict]:
+    """The last answered turns, oldest first."""
+    return list_turns(chat_id, 0, limit)[0][::-1]

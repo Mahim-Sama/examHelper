@@ -52,7 +52,8 @@ Accounts, academic chatbot and prepaid credits. Runs on fake services until real
 - [x] Stage 1: `FAKE_SERVICES` mode, no keys needed. (`src/fakes.py`, done 2026-12-24)
 - [x] Stage 2: Supabase login; courses, materials and jobs belong to a user; `GET /v1/me`. (`src/api/security.py`, done 2026-12-24; still to test against a real Supabase project)
 - [x] Stage 3: model catalogue (`MODELS` in `config.py`), credit ledger, hold then charge per request, daily upload limit. (`src/services/credits.py`, done 2026-12-24; still to test with a real OpenRouter key)
-- [ ] Stage 4: academic-only chatbot, course material optional; gatekeeper model + tutor prompt + rate limits.
+- [x] Stage 4: academic-only chatbot with streaming, course material optional; gatekeeper model + tutor prompt + rate limits. (`src/services/chat.py`, `src/services/academic.py`, done 2026-12-24)
+- [ ] With a real OpenRouter key: run `scripts/check_academic_filter.py`, try every model once, tune `CHAT_MIN_RELEVANCE`.
 - [ ] Stage 5: Stripe credit packs; credit added only by verified webhook.
 - [ ] Stage 6: before launch: Postgres, production keys, pinned versions, provider terms, tax, GDPR (deletion, export, EU data region), refunds.
 - [ ] Stage 7: iOS/Android after the web launch; check in-app purchase rules.
@@ -77,7 +78,7 @@ The team is mixed: the backend owner is on Linux, the frontend developer on Wind
 - [x] Ingestion becomes a **background job**: upload returns a `job_id` immediately; frontend polls job status. (Ingestion can take minutes because of rate-limit pauses.) (done 2026-12-20)
 - [x] CORS configured for the frontend's domain. (done 2026-12-20)
 - [x] Consistent error format: `{"error": {"code": "...", "message": "..."}}`. (done 2026-12-20)
-- [ ] Optional: stream answers token by token (Server-Sent Events) so the UI feels fast.
+- [x] Stream answers token by token (Server-Sent Events). Chatbot only. (done 2026-12-24)
 - [ ] Recap PDF over the API (`pdfUrl` field added to the recap response; today only the CLI makes PDFs).
 - [ ] Structured problems (`problems: [{question, solution}]` added next to `markdown`), e.g. via JSON output mode.
 - [ ] **Pin dependency versions** (`requirements.txt` is unpinned; Pinecone jumped to v11 with API changes, found 2026-12-20). Use a lock file or `==` pins.

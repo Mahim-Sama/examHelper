@@ -4,7 +4,7 @@ from .llm import complete
 from .prompts import QA_SYSTEM_PROMPT, PROBLEM_GENERATOR_PROMPT, TOPIC_RECAP_PROMPT
 
 
-def _build_context(chunks: list[dict]) -> str:
+def build_context(chunks: list[dict]) -> str:
     """Format retrieved chunks into a numbered block with source info."""
     parts = []
     for i, chunk in enumerate(chunks, 1):
@@ -35,7 +35,7 @@ class Prompt:
 def question_prompt(query: str, chunks: list[dict]) -> Prompt:
     return Prompt(
         system     = QA_SYSTEM_PROMPT,
-        user       = f"Context from course material:\n\n{_build_context(chunks)}\n\nQuestion: {query}",
+        user       = f"Context from course material:\n\n{build_context(chunks)}\n\nQuestion: {query}",
         max_tokens = 4096,
     )
 
@@ -44,7 +44,7 @@ def problems_prompt(chunks: list[dict], n: int = 3, topic: str | None = None) ->
     about = f" on the topic '{topic}'" if topic else ""
     return Prompt(
         system     = PROBLEM_GENERATOR_PROMPT.format(n=n),
-        user       = f"Course material:\n\n{_build_context(chunks)}\n\nGenerate {n} practice problems{about}.",
+        user       = f"Course material:\n\n{build_context(chunks)}\n\nGenerate {n} practice problems{about}.",
         max_tokens = 8192,
     )
 
@@ -52,7 +52,7 @@ def problems_prompt(chunks: list[dict], n: int = 3, topic: str | None = None) ->
 def recap_prompt(topic: str, chunks: list[dict]) -> Prompt:
     return Prompt(
         system     = TOPIC_RECAP_PROMPT,
-        user       = f"Course material on '{topic}':\n\n{_build_context(chunks)}\n\nGive me an exam recap.",
+        user       = f"Course material on '{topic}':\n\n{build_context(chunks)}\n\nGive me an exam recap.",
         max_tokens = 4096,
     )
 

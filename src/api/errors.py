@@ -37,6 +37,34 @@ def error_response(status_code: int, code: str, message: str, details=None) -> J
     )
 
 
+def describe_error(exc: Exception) -> tuple[int, dict]:
+    """
+    Turn any exception into (HTTP status, error body) that is safe to show.
+    Used by the handlers below and by streaming replies, where the status code
+    has already been sent and errors travel inside the stream.
+    """
+    if isinstance(exc, APIError):
+        found = exc.status_code, exc.code, exc.message, exc.details
+    elif isinstance(exc, InsufficientCredits):
+        found = (402, "INSUFFICIENT_CREDITS",
+                 "You don't have enough credits for this. Buy more or choose a cheaper model.",
+                 {"balance": exc.balance, "required": exc.required})
+    elif isinstance(exc, LLMError):
+        log.error("LLM provider error: %s", exc)
+        found = (502, "LLM_ERROR",
+                 "The AI model provider failed or is misconfigured. Please try again later.", None)
+    else:
+        log.error("Unhandled error", exc_info=exc)
+        found = 500, "INTERNAL_ERROR", "Something went wrong on the server.", None
+    status_code, code, message, details = found
+    return status_code, {"error": {"code": code, "message": message, "details": details}}
+
+
+def _describe(exc: Exception) -> JSONResponse:
+    status_code, body = describe_error(exc)
+    return JSONResponse(status_code=status_code, content=body)
+
+
 _HTTP_CODES = {
     400: "BAD_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND",
     405: "METHOD_NOT_ALLOWED", 413: "PAYLOAD_TOO_LARGE",
@@ -47,7 +75,7 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(APIError)
     async def handle_api_error(request: Request, exc: APIError):
-        return error_response(exc.status_code, exc.code, exc.message, exc.details)
+        return _describe(exc)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, exc: RequestValidationError):
@@ -65,17 +93,13 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(InsufficientCredits)
     async def handle_no_credit(request: Request, exc: InsufficientCredits):
-        return error_response(402, "INSUFFICIENT_CREDITS",
-                              "You don't have enough credits for this. Buy more or choose a cheaper model.",
-                              {"balance": exc.balance, "required": exc.required})
+        return _describe(exc)
 
     @app.exception_handler(LLMError)
     async def handle_llm_error(request: Request, exc: LLMError):
-        log.error("LLM provider error: %s", exc)
-        return error_response(502, "LLM_ERROR",
-                              "The AI model provider failed or is misconfigured. Please try again later.")
+        return _describe(exc)
 
     @app.exception_handler(Exception)
     async def handle_unexpected(request: Request, exc: Exception):
-        log.exception("Unhandled error on %s %s", request.method, request.url.path)
-        return error_response(500, "INTERNAL_ERROR", "Something went wrong on the server.")
+        log.error("Failed: %s %s", request.method, request.url.path)
+        return _describe(exc)

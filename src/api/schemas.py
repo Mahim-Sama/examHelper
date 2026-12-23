@@ -15,7 +15,7 @@ or installed copies of the mobile app break.
 from datetime import date
 from enum import Enum
 from typing import Generic, TypeVar
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 T = TypeVar("T")
@@ -187,3 +187,62 @@ class RecapRequest(PaidRequest):
 class RecapResponse(PaidResponse):
     markdown: str = Field(description="Exam recap as Markdown + LaTeX math.")
     sources: list[Source]
+
+
+# --- Chat ------------------------------------------------------------------------
+
+class ChatCreate(APIModel):
+    course_id: str | None = Field(default=None, description="Optional: use this course's material.")
+    title: str | None = Field(default=None, max_length=200, description="Leave out to use the first message.")
+
+
+class Chat(APIModel):
+    id: str
+    course_id: str | None
+    title: str | None
+    created_at: str
+    updated_at: str
+
+
+class ChatMessageCreate(APIModel):
+    content: str = Field(min_length=1, max_length=4000, examples=["Explain the difference between a PDF and a PMF"])
+    model: str | None = Field(default=None, examples=["claude"],
+                              description="A model ID from GET /v1/models. Leave out for the default.")
+    client_message_id: str = Field(
+        min_length=1, max_length=100, examples=["3f1c9a52-6f0e-4a53-9f43-0c2f1f1f7d11"],
+        description="A new random ID (UUID) per message. Send the SAME one when retrying, so it isn't charged twice.")
+
+    @field_validator("content")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value.strip()
+
+
+class ReplyKind(str, Enum):
+    answer   = "answer"
+    redirect = "redirect"   # not an academic question; free
+    support  = "support"    # the student may need help; free
+
+
+class ChatReply(APIModel):
+    kind: ReplyKind
+    content: str = Field(description="Markdown; may contain LaTeX math.")
+    grounded: bool = Field(description="True if the student's material was used. If false, label it as general knowledge.")
+    sources: list[Source]
+    model: str | None
+    credits_used: int
+
+
+class ChatMessage(APIModel):
+    """The student's message together with its reply."""
+    id: str
+    client_message_id: str
+    content: str
+    reply: ChatReply
+    created_at: str
+
+
+class ChatMessageSent(ChatMessage):
+    balance: int = Field(description="Credits left.")

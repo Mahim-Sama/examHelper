@@ -1,6 +1,6 @@
 # src/api/routes.py
 """
-All /v1 endpoints.
+All /v1 endpoints except the chatbot (chat_routes.py).
 
 Route functions are plain `def`, not `async def`, on purpose: they call
 blocking libraries (Cohere, Pinecone, the LLM over httpx). FastAPI runs
@@ -47,12 +47,12 @@ NOT_FOUND = {404: {"model": ErrorResponse, "description": "Not found"}}
 
 # --- Helpers ---------------------------------------------------------------------
 
-def _pagination(page: int, page_size: int, total: int) -> Pagination:
+def make_pagination(page: int, page_size: int, total: int) -> Pagination:
     return Pagination(page=page, page_size=page_size, total_items=total,
                       total_pages=math.ceil(total / page_size) if total else 0)
 
 
-def _get_course_or_404(course_id: str, user: dict) -> dict:
+def get_course_or_404(course_id: str, user: dict) -> dict:
     """Someone else's course gives the same 404 as a missing one, so IDs can't be probed."""
     course = storage.get_course(course_id, user["id"])
     if course is None:
@@ -61,7 +61,7 @@ def _get_course_or_404(course_id: str, user: dict) -> dict:
 
 
 def _get_material_or_404(course_id: str, material_id: str, user: dict) -> dict:
-    _get_course_or_404(course_id, user)
+    get_course_or_404(course_id, user)
     material = storage.get_material(material_id)
     if material is None or material["course_id"] != course_id:
         raise APIError(404, "MATERIAL_NOT_FOUND", f"Material '{material_id}' does not exist in this course.")
@@ -74,7 +74,7 @@ def _course_upload_dir(course_id: str) -> Path:
 
 def _retrieve_for_course(course_id: str, query: str, user: dict) -> list[dict]:
     """Search one course's material. Fails clearly if nothing is ready yet."""
-    _get_course_or_404(course_id, user)
+    get_course_or_404(course_id, user)
     if storage.count_materials(course_id, status="ready") == 0:
         raise APIError(409, "NO_MATERIALS",
                        "This course has no processed material yet. Upload a file and wait for it to finish.")
@@ -85,12 +85,17 @@ def _retrieve_for_course(course_id: str, query: str, user: dict) -> list[dict]:
         raise APIError(502, "SEARCH_ERROR", "Searching your material failed. Please try again later.")
 
 
-def _check_can_pay(user: dict, body: PaidRequest) -> str:
-    """Cheap checks before any paid search or model call. Returns the model ID to use."""
-    model_id = body.model or config.DEFAULT_MODEL
+def pick_model(requested: str | None) -> str:
+    model_id = requested or config.DEFAULT_MODEL
     if model_id not in config.MODELS:
         raise APIError(422, "UNKNOWN_MODEL", f"There is no model called '{model_id}'.",
                        {"supported": list(config.MODELS)})
+    return model_id
+
+
+def _check_can_pay(user: dict, body: PaidRequest) -> str:
+    """Cheap checks before any paid search or model call. Returns the model ID to use."""
+    model_id = pick_model(body.model)
     credits.require_some_credit(user["id"])
     return model_id
 
@@ -99,7 +104,7 @@ def _run(user: dict, model_id: str, prompt: Prompt) -> credits.PaidReply:
     return credits.run_paid(user["id"], model_id, prompt.messages, prompt.max_tokens)
 
 
-def _sources(chunks: list[dict]) -> list[Source]:
+def make_sources(chunks: list[dict]) -> list[Source]:
     """One entry per (file, page), in relevance order."""
     seen, sources = set(), []
     for chunk in chunks:
@@ -144,19 +149,19 @@ def create_course(body: CourseCreate, user: dict = Depends(current_user)):
 def list_courses(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100, alias="pageSize"),
                  user: dict = Depends(current_user)):
     rows, total = storage.list_courses(user["id"], offset=(page - 1) * page_size, limit=page_size)
-    return Page[Course](data=rows, pagination=_pagination(page, page_size, total))
+    return Page[Course](data=rows, pagination=make_pagination(page, page_size, total))
 
 
 @router.get("/courses/{course_id}", response_model=Course, responses=NOT_FOUND, tags=["courses"])
 def get_course(course_id: str, user: dict = Depends(current_user)):
-    return _get_course_or_404(course_id, user)
+    return get_course_or_404(course_id, user)
 
 
 @router.delete("/courses/{course_id}", status_code=status.HTTP_204_NO_CONTENT,
                responses={**NOT_FOUND, 409: {"model": ErrorResponse}}, tags=["courses"])
 def delete_course(course_id: str, user: dict = Depends(current_user)):
     """Delete a course with all its materials, uploaded files and search data."""
-    _get_course_or_404(course_id, user)
+    get_course_or_404(course_id, user)
     if storage.count_materials(course_id, status="processing") > 0:
         raise APIError(409, "COURSE_BUSY", "A file in this course is still processing. Try again when it finishes.")
     delete_namespace(course_id)
@@ -183,7 +188,7 @@ def upload_material(
     Upload one file. Returns immediately with **202 Accepted**; processing runs
     in the background. Poll `GET /v1/jobs/{jobId}` for progress.
     """
-    _get_course_or_404(course_id, user)
+    get_course_or_404(course_id, user)
 
     filename = Path(file.filename or "upload").name[:255]   # drop any folder path the client sent
     ext = Path(filename).suffix.lower()
@@ -214,7 +219,7 @@ def upload_material(
         dest.unlink(missing_ok=True)
         raise APIError(422, "EMPTY_FILE", "The uploaded file is empty.")
 
-    if not storage.record_upload(user["id"], config.MAX_UPLOADS_PER_DAY):
+    if not storage.record_usage(user["id"], "upload", [(config.MAX_UPLOADS_PER_DAY, 86400)]):
         dest.unlink(missing_ok=True)
         raise APIError(429, "UPLOAD_LIMIT_REACHED",
                        f"You can upload {config.MAX_UPLOADS_PER_DAY} files per day. Please try again later.")
@@ -230,9 +235,9 @@ def upload_material(
 def list_materials(course_id: str, page: int = Query(1, ge=1),
                    page_size: int = Query(20, ge=1, le=100, alias="pageSize"),
                    user: dict = Depends(current_user)):
-    _get_course_or_404(course_id, user)
+    get_course_or_404(course_id, user)
     rows, total = storage.list_materials(course_id, offset=(page - 1) * page_size, limit=page_size)
-    return Page[Material](data=rows, pagination=_pagination(page, page_size, total))
+    return Page[Material](data=rows, pagination=make_pagination(page, page_size, total))
 
 
 @router.get("/courses/{course_id}/materials/{material_id}", response_model=Material,
@@ -279,7 +284,7 @@ def ask(course_id: str, body: AskRequest, user: dict = Depends(current_user)):
     model_id = _check_can_pay(user, body)
     chunks = _retrieve_for_course(course_id, body.question, user)
     reply = _run(user, model_id, question_prompt(body.question, chunks))
-    return AskResponse(answer=reply.text, sources=_sources(chunks),
+    return AskResponse(answer=reply.text, sources=make_sources(chunks),
                        credits_used=reply.credits_used, balance=reply.balance)
 
 
@@ -289,7 +294,7 @@ def problems(course_id: str, body: ProblemsRequest, user: dict = Depends(current
     model_id = _check_can_pay(user, body)
     chunks = _retrieve_for_course(course_id, body.topic, user)
     reply = _run(user, model_id, problems_prompt(chunks, n=body.count, topic=body.topic))
-    return ProblemsResponse(markdown=reply.text, sources=_sources(chunks),
+    return ProblemsResponse(markdown=reply.text, sources=make_sources(chunks),
                             credits_used=reply.credits_used, balance=reply.balance)
 
 
@@ -299,5 +304,5 @@ def recap(course_id: str, body: RecapRequest, user: dict = Depends(current_user)
     model_id = _check_can_pay(user, body)
     chunks = _retrieve_for_course(course_id, body.topic, user)
     reply = _run(user, model_id, recap_prompt(body.topic, chunks))
-    return RecapResponse(markdown=reply.text, sources=_sources(chunks),
+    return RecapResponse(markdown=reply.text, sources=make_sources(chunks),
                          credits_used=reply.credits_used, balance=reply.balance)

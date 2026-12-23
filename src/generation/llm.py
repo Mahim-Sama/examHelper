@@ -14,7 +14,9 @@ Providers for complete() (see config.LLM_PROVIDERS):
 
 Switching provider or model is a .env change only; no code changes.
 """
+import json
 import time
+from typing import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 import httpx
@@ -52,16 +54,22 @@ def cost_of(model_id: str, input_tokens: int, output_tokens: int) -> Decimal:
     return (model["input"] * input_tokens + model["output"] * output_tokens) / 1_000_000
 
 
-def chat(messages: list[dict], model_id: str, max_tokens: int) -> LLMResult:
-    """Send a conversation to one of config.MODELS and return the reply with its cost."""
+def chat(messages: list[dict], model_id: str, max_tokens: int,
+         on_text: Callable[[str], None] | None = None,
+         attempts: int = MAX_ATTEMPTS, timeout: float | None = None) -> LLMResult:
+    """
+    Send a conversation to one of config.MODELS and return the reply with its cost.
+    If on_text is given, it receives the reply piece by piece while it is written.
+    """
     if config.FAKE_SERVICES:
-        text, usage = fakes.complete(messages[-1]["content"]), {}
+        prompt = messages[-1]["content"]
+        text   = fakes.complete_in_pieces(prompt, on_text) if on_text else fakes.complete(prompt)
+        usage  = {}
     else:
         if not config.OPENROUTER_API_KEY:
             raise LLMError("OPENROUTER_API_KEY is not set in .env.")
         model = config.MODELS[model_id]
-        text, usage = _post_chat("openrouter", config.LLM_PROVIDERS["openrouter"]["base_url"],
-                                 config.OPENROUTER_API_KEY, {
+        payload = {
             "model":      model["slug"],
             "max_tokens": max_tokens,
             "messages":   messages,
@@ -72,7 +80,10 @@ def chat(messages: list[dict], model_id: str, max_tokens: int) -> LLMResult:
                 "max_price": {"prompt": float(model["input"]), "completion": float(model["output"])},
                 "data_collection": "deny",
             },
-        })
+        }
+        args = ("openrouter", config.LLM_PROVIDERS["openrouter"]["base_url"], config.OPENROUTER_API_KEY,
+                payload, attempts, timeout or config.LLM_TIMEOUT)
+        text, usage = _stream_chat(*args, on_text) if on_text else _post_chat(*args)
         if not text.strip():
             # Thinking models can use the whole budget before writing anything.
             raise LLMError(f"{model['slug']} returned an empty reply.")
@@ -128,27 +139,34 @@ def _complete_chat_api(system: str, user_content: str, max_tokens: int) -> str:
     return text
 
 
-def _post_chat(provider: str, base_url: str, api_key: str, payload: dict) -> tuple[str, dict]:
-    """Send a /chat/completions request with retries. Returns (reply text, usage)."""
-    url     = base_url.rstrip("/") + "/chat/completions"
+def _request_parts(base_url: str, api_key: str) -> tuple[str, dict]:
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    return base_url.rstrip("/") + "/chat/completions", headers
 
-    for attempt in range(MAX_ATTEMPTS):
+
+def _post_chat(provider: str, base_url: str, api_key: str, payload: dict,
+               attempts: int = MAX_ATTEMPTS, timeout: float | None = None) -> tuple[str, dict]:
+    """Send a /chat/completions request with retries. Returns (reply text, usage)."""
+    url, headers = _request_parts(base_url, api_key)
+
+    for attempt in range(attempts):
         try:
-            response = httpx.post(url, headers=headers, json=payload, timeout=config.LLM_TIMEOUT)
+            response = httpx.post(url, headers=headers, json=payload, timeout=timeout or config.LLM_TIMEOUT)
         except httpx.TransportError as e:
             wait = _wait_time(attempt, None)
-            print(f"[yellow]Network error ({e.__class__.__name__}) - retrying in {wait:.0f}s ({attempt + 1}/{MAX_ATTEMPTS})...[/yellow]")
-            time.sleep(wait)
+            print(f"[yellow]Network error ({e.__class__.__name__}) - retrying in {wait:.0f}s ({attempt + 1}/{attempts})...[/yellow]")
+            if attempt + 1 < attempts:
+                time.sleep(wait)
             continue
 
         if response.status_code in RETRYABLE_STATUS:
             wait = _wait_time(attempt, response.headers.get("retry-after"))
             print(f"[yellow]{provider} returned {response.status_code} (rate limit or overload) - "
-                  f"retrying in {wait:.0f}s ({attempt + 1}/{MAX_ATTEMPTS})...[/yellow]")
-            time.sleep(wait)
+                  f"retrying in {wait:.0f}s ({attempt + 1}/{attempts})...[/yellow]")
+            if attempt + 1 < attempts:
+                time.sleep(wait)
             continue
 
         if response.status_code >= 400:
@@ -165,7 +183,55 @@ def _post_chat(provider: str, base_url: str, api_key: str, payload: dict) -> tup
                   "the budget on reasoning; consider LLM_REASONING_EFFORT=low.[/yellow]")
         return text, body.get("usage") or {}
 
-    raise LLMError(f"{provider}: all {MAX_ATTEMPTS} retries exhausted.")
+    raise LLMError(f"{provider}: all {attempts} retries exhausted.")
+
+
+def _stream_chat(provider: str, base_url: str, api_key: str, payload: dict,
+                 attempts: int, timeout: float, on_text: Callable[[str], None]) -> tuple[str, dict]:
+    """Like _post_chat, but passes the reply on while it arrives. Returns (full text, usage)."""
+    url, headers = _request_parts(base_url, api_key)
+    payload = {**payload, "stream": True}
+
+    for attempt in range(attempts):
+        parts, usage, finished, retry_after = [], {}, False, None
+        try:
+            with httpx.stream("POST", url, headers=headers, json=payload, timeout=timeout) as response:
+                if response.status_code < 400:
+                    for line in response.iter_lines():
+                        if not line.startswith("data:"):
+                            continue   # blank lines and ": keep-alive" comments
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            finished = True
+                            break
+                        try:
+                            body = json.loads(data)
+                            if body.get("error"):
+                                raise LLMError(f"{provider} failed while answering: {str(body['error'])[:500]}")
+                            usage = body.get("usage") or usage
+                            text  = "".join((c.get("delta") or {}).get("content") or "" for c in body.get("choices") or [])
+                        except (ValueError, AttributeError, TypeError) as e:
+                            raise LLMError(f"{provider} sent an unexpected event: {data[:300]}") from e
+                        if text:
+                            parts.append(text)
+                            on_text(text)
+                    if not finished:
+                        raise LLMError(f"{provider} stopped before the reply was complete.")
+                    return "".join(parts), usage
+                if response.status_code not in RETRYABLE_STATUS:
+                    response.read()
+                    raise LLMError(f"{provider} API error {response.status_code}: {response.text[:500]}")
+                reason, retry_after = str(response.status_code), response.headers.get("retry-after")
+        except httpx.TransportError as e:
+            if parts:   # the student already saw some text, so starting over would repeat it
+                raise LLMError(f"{provider} connection lost while answering.") from e
+            reason = e.__class__.__name__
+
+        print(f"[yellow]{provider}: {reason} (attempt {attempt + 1}/{attempts})[/yellow]")
+        if attempt + 1 < attempts:
+            time.sleep(_wait_time(attempt, retry_after))
+
+    raise LLMError(f"{provider}: all {attempts} attempts failed.")
 
 
 def _complete_anthropic(system: str, user_content: str, max_tokens: int) -> str:

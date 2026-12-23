@@ -29,6 +29,26 @@ def complete(user_content: str) -> str:
     )
 
 
+def complete_in_pieces(user_content: str, on_text: Callable[[str], None]) -> str:
+    """The same reply, handed over a few words at a time like a streaming model."""
+    text   = complete(user_content)
+    pieces = [text[i:i + 20] for i in range(0, len(text), 20)]
+    for piece in pieces:
+        time.sleep(LLM_DELAY / len(pieces))
+        on_text(piece)
+    return text
+
+
+def classify(message: str) -> str:
+    """Simple keywords, so the frontend can see every kind of chatbot reply."""
+    text = message.lower()
+    if "hopeless" in text:
+        return "needs_support"
+    if any(word in text for word in ("movie", "football", "recipe", "shopping")):
+        return "not_academic"
+    return "academic"
+
+
 def embed_and_store(on_progress: Callable[[float], None] | None = None) -> None:
     """Store nothing, but report progress like a real upload."""
     for step in range(1, EMBED_STEPS + 1):
