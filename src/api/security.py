@@ -11,6 +11,7 @@ token, using Supabase's public keys, and reads the user's ID from it.
 
 With FAKE_SERVICES=true there is no Supabase: "Bearer dev-alice" logs in as a
 test user called dev-alice. Use different names to act as different students.
+Test users start with 1000 credits, except dev-broke, who has none.
 """
 import logging
 import re
@@ -77,7 +78,7 @@ def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bea
     if config.FAKE_SERVICES:
         if not _DEV_TOKEN.fullmatch(token):
             raise APIError(401, "UNAUTHORIZED", "Test mode: use a token like dev-alice.")
-        return storage.get_or_create_user(token, f"{token}@example.com")
+        return storage.get_or_create_user(token, f"{token}@example.com", 0 if token == "dev-broke" else 1000)
 
     claims = _verify_supabase_token(token)
-    return storage.get_or_create_user(claims["sub"], claims.get("email") or None)
+    return storage.get_or_create_user(claims["sub"], claims.get("email") or None, config.SIGNUP_CREDITS)

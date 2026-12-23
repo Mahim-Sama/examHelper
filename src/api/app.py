@@ -47,6 +47,8 @@ def create_app() -> FastAPI:
             "ask questions, generate problems or recaps.\n\n"
             "**Errors** always look like `{\"error\": {\"code\", \"message\", \"details\"}}`. "
             "Branch on `code`.\n\n"
+            "**Credits:** AI replies cost credits and return `creditsUsed` and `balance`. Too few gives "
+            "`402 INSUFFICIENT_CREDITS`. `GET /v1/models` lists the models to choose from.\n\n"
             "**Login:** click *Authorize* and paste a Supabase access token. In test mode "
             "(`fakeServices` is true in `/v1/health`), type `dev-alice` or any `dev-<name>`."
         ),
@@ -66,8 +68,9 @@ def create_app() -> FastAPI:
 
     @app.get("/v1/health", response_model=Health, tags=["health"])
     def health():
-        """Is the server up? No login needed. Also shows which LLM is configured."""
-        return Health(version=API_VERSION, llm_provider=config.LLM_PROVIDER, llm_model=config.LLM_MODEL,
+        """Is the server up? No login needed. Also shows the default AI model."""
+        return Health(version=API_VERSION, llm_provider="openrouter",
+                      llm_model=config.MODELS[config.DEFAULT_MODEL]["slug"],
                       fake_services=config.FAKE_SERVICES)
 
     app.include_router(router)

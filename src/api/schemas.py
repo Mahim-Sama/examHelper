@@ -62,7 +62,21 @@ class Health(APIModel):
 class User(APIModel):
     id: str
     email: str | None
+    balance: int = Field(description="Credits left. 1 credit = US$0.001.")
     created_at: str
+
+
+# --- Models ----------------------------------------------------------------------
+
+class Model(APIModel):
+    id: str = Field(examples=["claude"], description="Send this as `model` when asking.")
+    name: str = Field(examples=["Claude Sonnet 5.6"], description="Show this to the student.")
+    is_default: bool
+    typical_credits: int = Field(description="Rough cost of one normal answer. A longer one costs more.")
+
+
+class ModelList(APIModel):
+    data: list[Model]
 
 
 # --- Courses ---------------------------------------------------------------------
@@ -137,29 +151,39 @@ class Source(APIModel):
     material_id: str | None = None
 
 
-class AskRequest(APIModel):
+class PaidRequest(APIModel):
+    model: str | None = Field(default=None, examples=["claude"],
+                              description="A model ID from GET /v1/models. Leave out for the default.")
+
+
+class PaidResponse(APIModel):
+    credits_used: int
+    balance: int = Field(description="Credits left after this request.")
+
+
+class AskRequest(PaidRequest):
     question: str = Field(min_length=1, max_length=2000, examples=["What is the difference between a PDF and a PMF?"])
 
 
-class AskResponse(APIModel):
+class AskResponse(PaidResponse):
     answer: str = Field(description="Markdown; may contain LaTeX math ($...$, $$...$$).")
     sources: list[Source]
 
 
-class ProblemsRequest(APIModel):
+class ProblemsRequest(PaidRequest):
     topic: str = Field(min_length=1, max_length=300, examples=["Probability density functions"])
     count: int = Field(default=3, ge=1, le=10)
 
 
-class ProblemsResponse(APIModel):
+class ProblemsResponse(PaidResponse):
     markdown: str = Field(description="Problems with solutions as Markdown + LaTeX math.")
     sources: list[Source]
 
 
-class RecapRequest(APIModel):
+class RecapRequest(PaidRequest):
     topic: str = Field(min_length=1, max_length=300, examples=["Probability mass function"])
 
 
-class RecapResponse(APIModel):
+class RecapResponse(PaidResponse):
     markdown: str = Field(description="Exam recap as Markdown + LaTeX math.")
     sources: list[Source]

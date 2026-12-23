@@ -17,12 +17,14 @@ from src import storage
 from src.ingestion.loader import SUPPORTED_EXTENSIONS
 from src.ingestion.embedder import delete_namespace, delete_vectors_by_prefix
 from src.retrieval.retriever import retrieve
-from src.generation.generator import answer_question, generate_problems, recap_topic
+from src.generation.generator import Prompt, problems_prompt, question_prompt, recap_prompt
+from src.generation.llm import cost_of
+from src.services import credits
 from src.services.ingest import run_ingest_job
 from .errors import APIError
 from .schemas import (
     AskRequest, AskResponse, Course, CourseCreate, ErrorResponse, Job, Material,
-    MaterialType, MaterialUploadResponse, Page, Pagination, ProblemsRequest,
+    MaterialType, MaterialUploadResponse, Model, ModelList, Page, Pagination, PaidRequest, ProblemsRequest,
     ProblemsResponse, RecapRequest, RecapResponse, Source, User,
 )
 from .security import current_user
@@ -83,6 +85,20 @@ def _retrieve_for_course(course_id: str, query: str, user: dict) -> list[dict]:
         raise APIError(502, "SEARCH_ERROR", "Searching your material failed. Please try again later.")
 
 
+def _check_can_pay(user: dict, body: PaidRequest) -> str:
+    """Cheap checks before any paid search or model call. Returns the model ID to use."""
+    model_id = body.model or config.DEFAULT_MODEL
+    if model_id not in config.MODELS:
+        raise APIError(422, "UNKNOWN_MODEL", f"There is no model called '{model_id}'.",
+                       {"supported": list(config.MODELS)})
+    credits.require_some_credit(user["id"])
+    return model_id
+
+
+def _run(user: dict, model_id: str, prompt: Prompt) -> credits.PaidReply:
+    return credits.run_paid(user["id"], model_id, prompt.messages, prompt.max_tokens)
+
+
 def _sources(chunks: list[dict]) -> list[Source]:
     """One entry per (file, page), in relevance order."""
     seen, sources = set(), []
@@ -100,6 +116,19 @@ def _sources(chunks: list[dict]) -> list[Source]:
 def get_me(user: dict = Depends(current_user)):
     """The logged-in user. Call it after login to check that the token works."""
     return user
+
+
+# --- Models ----------------------------------------------------------------------
+
+@router.get("/models", response_model=ModelList, tags=["models"])
+def list_models():
+    """The AI models a student can choose from, with a rough price for each."""
+    return ModelList(data=[
+        Model(id=model_id, name=model["name"], is_default=model_id == config.DEFAULT_MODEL,
+              # About 1,500 tokens of notes and question in, 800 tokens of answer out.
+              typical_credits=credits.to_credits(cost_of(model_id, 1500, 800)))
+        for model_id, model in config.MODELS.items()
+    ])
 
 
 # --- Courses ---------------------------------------------------------------------
@@ -140,7 +169,8 @@ def delete_course(course_id: str, user: dict = Depends(current_user)):
 
 @router.post("/courses/{course_id}/materials", response_model=MaterialUploadResponse,
              status_code=status.HTTP_202_ACCEPTED,
-             responses={**NOT_FOUND, 413: {"model": ErrorResponse}, 415: {"model": ErrorResponse}},
+             responses={**NOT_FOUND, 413: {"model": ErrorResponse}, 415: {"model": ErrorResponse},
+                        429: {"model": ErrorResponse}},
              tags=["materials"])
 def upload_material(
     course_id: str,
@@ -183,6 +213,11 @@ def upload_material(
     if written == 0:
         dest.unlink(missing_ok=True)
         raise APIError(422, "EMPTY_FILE", "The uploaded file is empty.")
+
+    if not storage.record_upload(user["id"], config.MAX_UPLOADS_PER_DAY):
+        dest.unlink(missing_ok=True)
+        raise APIError(429, "UPLOAD_LIMIT_REACHED",
+                       f"You can upload {config.MAX_UPLOADS_PER_DAY} files per day. Please try again later.")
 
     material = storage.create_material(material_id, course_id, filename, material_type.value)
     job = storage.create_job("ingest", material_id=material_id)
@@ -233,29 +268,36 @@ def get_job(job_id: str, user: dict = Depends(current_user)):
 
 # --- Studying --------------------------------------------------------------------
 
-STUDY_ERRORS = {**NOT_FOUND, 409: {"model": ErrorResponse, "description": "No processed material yet"},
+STUDY_ERRORS = {**NOT_FOUND, 402: {"model": ErrorResponse, "description": "Not enough credits"},
+                409: {"model": ErrorResponse, "description": "No processed material yet"},
                 502: {"model": ErrorResponse, "description": "Search or AI provider failed"}}
 
 
 @router.post("/courses/{course_id}/ask", response_model=AskResponse, responses=STUDY_ERRORS, tags=["study"])
 def ask(course_id: str, body: AskRequest, user: dict = Depends(current_user)):
     """Answer a question using only this course's material, with sources."""
+    model_id = _check_can_pay(user, body)
     chunks = _retrieve_for_course(course_id, body.question, user)
-    answer = answer_question(body.question, chunks)
-    return AskResponse(answer=answer, sources=_sources(chunks))
+    reply = _run(user, model_id, question_prompt(body.question, chunks))
+    return AskResponse(answer=reply.text, sources=_sources(chunks),
+                       credits_used=reply.credits_used, balance=reply.balance)
 
 
 @router.post("/courses/{course_id}/problems", response_model=ProblemsResponse, responses=STUDY_ERRORS, tags=["study"])
 def problems(course_id: str, body: ProblemsRequest, user: dict = Depends(current_user)):
     """Generate practice problems with solutions on a topic."""
+    model_id = _check_can_pay(user, body)
     chunks = _retrieve_for_course(course_id, body.topic, user)
-    markdown = generate_problems(chunks, n=body.count, topic=body.topic)
-    return ProblemsResponse(markdown=markdown, sources=_sources(chunks))
+    reply = _run(user, model_id, problems_prompt(chunks, n=body.count, topic=body.topic))
+    return ProblemsResponse(markdown=reply.text, sources=_sources(chunks),
+                            credits_used=reply.credits_used, balance=reply.balance)
 
 
 @router.post("/courses/{course_id}/recap", response_model=RecapResponse, responses=STUDY_ERRORS, tags=["study"])
 def recap(course_id: str, body: RecapRequest, user: dict = Depends(current_user)):
     """Generate a dense exam-prep summary of a topic."""
+    model_id = _check_can_pay(user, body)
     chunks = _retrieve_for_course(course_id, body.topic, user)
-    markdown = recap_topic(body.topic, chunks)
-    return RecapResponse(markdown=markdown, sources=_sources(chunks))
+    reply = _run(user, model_id, recap_prompt(body.topic, chunks))
+    return RecapResponse(markdown=reply.text, sources=_sources(chunks),
+                         credits_used=reply.credits_used, balance=reply.balance)

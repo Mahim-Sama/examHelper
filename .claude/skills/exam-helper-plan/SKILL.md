@@ -51,7 +51,7 @@ Ordered so the frontend developer is unblocked as early as possible.
 Accounts, academic chatbot and prepaid credits. Runs on fake services until real keys are bought. This takes priority over the phases below and replaces their auth and per-user model items (students do not bring their own keys).
 - [x] Stage 1: `FAKE_SERVICES` mode, no keys needed. (`src/fakes.py`, done 2026-12-24)
 - [x] Stage 2: Supabase login; courses, materials and jobs belong to a user; `GET /v1/me`. (`src/api/security.py`, done 2026-12-24; still to test against a real Supabase project)
-- [ ] Stage 3: model catalogue (one OpenRouter key), credit ledger, hold then charge per request.
+- [x] Stage 3: model catalogue (`MODELS` in `config.py`), credit ledger, hold then charge per request, daily upload limit. (`src/services/credits.py`, done 2026-12-24; still to test with a real OpenRouter key)
 - [ ] Stage 4: academic-only chatbot, course material optional; gatekeeper model + tutor prompt + rate limits.
 - [ ] Stage 5: Stripe credit packs; credit added only by verified webhook.
 - [ ] Stage 6: before launch: Postgres, production keys, pinned versions, provider terms, tax, GDPR (deletion, export, EU data region), refunds.
@@ -259,4 +259,5 @@ Return **structured JSON** (lists of problems, sources) rather than one big text
 - 2026-12-20: API records in **SQLite for now** (`data/app.db`), to move to Postgres with auth.
 - 2026-12-24: **Paid service:** students buy prepaid credits from us and choose a model; we hold one OpenRouter key. Markets: Australia, UK, USA, EU. Stripe for payments, Supabase Auth for login, web app before mobile. Chat is academic only and works without uploads. English only at launch (the Cohere models are English-only).
 - 2026-12-24: Shared `APP_API_KEY` removed; every request except health needs a user token.
+- 2026-12-24: The API reaches all models through OpenRouter; `LLM_PROVIDER` now only affects the CLI. 1 credit = US$0.001 retail, charge = real cost x `CREDIT_MARKUP` (1.5 is a placeholder), rounded up.
 - Pending: frontend stack (after discussion with frontend developer).

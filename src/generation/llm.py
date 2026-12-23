@@ -1,9 +1,13 @@
 # src/generation/llm.py
 """
-One function, complete(), that sends a system + user prompt to whichever
-LLM provider is configured in .env and returns the reply text.
+Two ways to call a model:
 
-Supported providers (see config.LLM_PROVIDERS):
+- chat(): used by the API. The student picks a model from config.MODELS; it is
+  called through OpenRouter and the reply comes with its token counts and cost.
+- complete(): used by the command line. Sends a system + user prompt to
+  whichever provider is configured in .env and returns the reply text.
+
+Providers for complete() (see config.LLM_PROVIDERS):
 - gemini, groq, openrouter, ollama, or any other service that speaks the
   common "chat completions" HTTP format. Called directly with httpx.
 - anthropic (Claude). Called through the official anthropic SDK.
@@ -11,6 +15,8 @@ Supported providers (see config.LLM_PROVIDERS):
 Switching provider or model is a .env change only; no code changes.
 """
 import time
+from dataclasses import dataclass
+from decimal import Decimal
 import httpx
 from rich import print
 import config
@@ -22,6 +28,61 @@ MAX_ATTEMPTS     = 5
 
 class LLMError(RuntimeError):
     """The LLM provider is misconfigured, unreachable, or returned an error."""
+
+
+@dataclass
+class LLMResult:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    cost: Decimal   # US dollars, what we pay
+
+
+def estimate_tokens(messages: list[dict]) -> int:
+    """
+    A deliberately high guess at the token count, for working out how much to
+    hold. English is about 4 bytes per token; formulas and other scripts use more.
+    """
+    return sum(len(m["content"].encode()) // 2 + 20 for m in messages)
+
+
+def cost_of(model_id: str, input_tokens: int, output_tokens: int) -> Decimal:
+    """Price in US dollars from the catalogue."""
+    model = config.MODELS[model_id]
+    return (model["input"] * input_tokens + model["output"] * output_tokens) / 1_000_000
+
+
+def chat(messages: list[dict], model_id: str, max_tokens: int) -> LLMResult:
+    """Send a conversation to one of config.MODELS and return the reply with its cost."""
+    if config.FAKE_SERVICES:
+        text, usage = fakes.complete(messages[-1]["content"]), {}
+    else:
+        if not config.OPENROUTER_API_KEY:
+            raise LLMError("OPENROUTER_API_KEY is not set in .env.")
+        model = config.MODELS[model_id]
+        text, usage = _post_chat("openrouter", config.LLM_PROVIDERS["openrouter"]["base_url"],
+                                 config.OPENROUTER_API_KEY, {
+            "model":      model["slug"],
+            "max_tokens": max_tokens,
+            "messages":   messages,
+            # OpenRouter may pick between hosts with different prices. Never
+            # accept one dearer than the price we use to charge the student.
+            # "deny" skips hosts that keep or train on what we send (students' notes).
+            "provider": {
+                "max_price": {"prompt": float(model["input"]), "completion": float(model["output"])},
+                "data_collection": "deny",
+            },
+        })
+        if not text.strip():
+            # Thinking models can use the whole budget before writing anything.
+            raise LLMError(f"{model['slug']} returned an empty reply.")
+
+    input_tokens  = usage.get("prompt_tokens") or estimate_tokens(messages)
+    output_tokens = usage.get("completion_tokens") or estimate_tokens([{"content": text}])
+    # OpenRouter reports the exact amount it charged us; otherwise use list prices.
+    cost = usage.get("cost")
+    cost = Decimal(str(cost)) if cost is not None else cost_of(model_id, input_tokens, output_tokens)
+    return LLMResult(text, input_tokens, output_tokens, cost)
 
 
 def complete(system: str, user_content: str, max_tokens: int) -> str:
@@ -52,12 +113,7 @@ def _wait_time(attempt: int, retry_after: str | None) -> float:
 
 
 def _complete_chat_api(system: str, user_content: str, max_tokens: int) -> str:
-    """Call a provider that uses the common /chat/completions request format."""
-    url     = config.LLM_BASE_URL.rstrip("/") + "/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if config.LLM_API_KEY:
-        headers["Authorization"] = f"Bearer {config.LLM_API_KEY}"
-
+    """Call the .env provider using the common /chat/completions request format."""
     payload: dict = {
         "model":      config.LLM_MODEL,
         "max_tokens": max_tokens,
@@ -68,6 +124,16 @@ def _complete_chat_api(system: str, user_content: str, max_tokens: int) -> str:
     }
     if config.LLM_REASONING_EFFORT:
         payload["reasoning_effort"] = config.LLM_REASONING_EFFORT
+    text, _ = _post_chat(config.LLM_PROVIDER, config.LLM_BASE_URL, config.LLM_API_KEY, payload)
+    return text
+
+
+def _post_chat(provider: str, base_url: str, api_key: str, payload: dict) -> tuple[str, dict]:
+    """Send a /chat/completions request with retries. Returns (reply text, usage)."""
+    url     = base_url.rstrip("/") + "/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
 
     for attempt in range(MAX_ATTEMPTS):
         try:
@@ -80,24 +146,26 @@ def _complete_chat_api(system: str, user_content: str, max_tokens: int) -> str:
 
         if response.status_code in RETRYABLE_STATUS:
             wait = _wait_time(attempt, response.headers.get("retry-after"))
-            print(f"[yellow]{config.LLM_PROVIDER} returned {response.status_code} (rate limit or overload) - "
+            print(f"[yellow]{provider} returned {response.status_code} (rate limit or overload) - "
                   f"retrying in {wait:.0f}s ({attempt + 1}/{MAX_ATTEMPTS})...[/yellow]")
             time.sleep(wait)
             continue
 
         if response.status_code >= 400:
-            raise LLMError(f"{config.LLM_PROVIDER} API error {response.status_code}: {response.text[:500]}")
+            raise LLMError(f"{provider} API error {response.status_code}: {response.text[:500]}")
 
         try:
-            choice = response.json()["choices"][0]
-        except (ValueError, KeyError, IndexError) as e:
-            raise LLMError(f"{config.LLM_PROVIDER} returned an unexpected response: {response.text[:300]}") from e
+            body   = response.json()
+            choice = body["choices"][0]
+            text   = choice["message"].get("content") or ""
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+            raise LLMError(f"{provider} returned an unexpected response: {response.text[:300]}") from e
         if choice.get("finish_reason") == "length":
             print("[yellow]Warning: reply was cut off at max_tokens. Thinking models spend part of "
                   "the budget on reasoning; consider LLM_REASONING_EFFORT=low.[/yellow]")
-        return choice["message"].get("content") or ""
+        return text, body.get("usage") or {}
 
-    raise LLMError(f"{config.LLM_PROVIDER}: all {MAX_ATTEMPTS} retries exhausted.")
+    raise LLMError(f"{provider}: all {MAX_ATTEMPTS} retries exhausted.")
 
 
 def _complete_anthropic(system: str, user_content: str, max_tokens: int) -> str:

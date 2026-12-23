@@ -16,7 +16,7 @@ which courses and files exist and what state their processing is in.
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import config
 
@@ -24,8 +24,32 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id          TEXT PRIMARY KEY,        -- the user's ID in Supabase Auth
     email       TEXT,
+    balance     INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),   -- credits
     created_at  TEXT NOT NULL
 );
+
+-- Every change to a balance, forever. Rows are only ever added, never edited,
+-- and a user's amounts always add up to users.balance.
+CREATE TABLE IF NOT EXISTS credit_ledger (
+    id             TEXT PRIMARY KEY,
+    user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind           TEXT NOT NULL,        -- grant | hold | release | charge (later: purchase, refund)
+    amount         INTEGER NOT NULL,     -- + adds credit, - takes it
+    reference      TEXT NOT NULL,        -- what caused it, e.g. the request ID
+    model          TEXT,
+    input_tokens   INTEGER,
+    output_tokens  INTEGER,
+    created_at     TEXT NOT NULL,
+    UNIQUE (kind, reference)             -- the same event can never count twice
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_user ON credit_ledger(user_id);
+
+-- Kept separately from materials so that deleting a file doesn't reset the limit.
+CREATE TABLE IF NOT EXISTS upload_log (
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_upload_log_user ON upload_log(user_id, created_at);
 
 CREATE TABLE IF NOT EXISTS courses (
     id          TEXT PRIMARY KEY,
@@ -88,10 +112,12 @@ def init_db() -> None:
     """Create tables if needed. Jobs left running by a crash/restart are marked failed."""
     Path(config.APP_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     with _db() as conn:
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(courses)")}
-        if columns and "user_id" not in columns:
+        for table, column in (("courses", "user_id"), ("users", "balance")):
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if not columns or column in columns:
+                continue
             raise RuntimeError(
-                f"{config.APP_DB_PATH} was made by an older version without user accounts. "
+                f"{config.APP_DB_PATH} was made by an older version (no {table}.{column}). "
                 "Move or delete that file, then start again."
             )
         conn.executescript(SCHEMA)
@@ -101,6 +127,13 @@ def init_db() -> None:
             (msg, _now()),
         )
         conn.execute("UPDATE materials SET status='failed', error=? WHERE status='processing'", (msg,))
+        # Requests cut off by a crash never finished: give their credits back.
+        # (Assumes one server process, like the job cleanup above.)
+        for hold in conn.execute(
+            """SELECT reference FROM credit_ledger h WHERE kind = 'hold' AND NOT EXISTS
+               (SELECT 1 FROM credit_ledger r WHERE r.kind = 'release' AND r.reference = h.reference)"""
+        ).fetchall():
+            _release(conn, hold["reference"])
 
 
 def _update(table: str, allowed: set[str], row_id: str, fields: dict) -> None:
@@ -122,19 +155,96 @@ def _page(conn, sql_rows: str, sql_count: str, params: tuple, offset: int, limit
 
 # --- Users ---------------------------------------------------------------------
 
-def get_or_create_user(user_id: str, email: str | None) -> dict:
-    """Find the user, adding them on their first request. Keeps the email up to date."""
+def get_or_create_user(user_id: str, email: str | None, signup_credits: int = 0) -> dict:
+    """Find the user, adding them (with their free credits) on their first request."""
     with _db() as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-        if row is None or row["email"] != email:
-            # ON CONFLICT: two first requests arriving together must not clash.
-            conn.execute(
-                """INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)
-                   ON CONFLICT (id) DO UPDATE SET email = excluded.email""",
+        if row is None:
+            # DO NOTHING: if two first requests arrive together, only one creates
+            # the user, and only that one grants the credits.
+            created = conn.execute(
+                "INSERT INTO users (id, email, created_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING",
                 (user_id, email, _now()),
-            )
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-    return dict(row)
+            ).rowcount
+            if created and signup_credits > 0:
+                _change_balance(conn, user_id, "grant", signup_credits, reference=f"signup:{user_id}")
+        elif row["email"] != email:
+            conn.execute("UPDATE users SET email = ? WHERE id = ?", (email, user_id))
+        else:
+            return dict(row)
+        return dict(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone())
+
+
+# --- Credits -------------------------------------------------------------------
+# src/services/credits.py decides how much; this part records it safely. Each
+# function is one transaction: the balance and its ledger rows change together
+# or not at all.
+
+def _change_balance(conn, user_id: str, kind: str, amount: int, reference: str,
+                    model: str | None = None, input_tokens: int | None = None,
+                    output_tokens: int | None = None) -> None:
+    conn.execute("UPDATE users SET balance = balance + ? WHERE id = ?", (amount, user_id))
+    conn.execute(
+        """INSERT INTO credit_ledger
+           (id, user_id, kind, amount, reference, model, input_tokens, output_tokens, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (new_id("led"), user_id, kind, amount, reference, model, input_tokens, output_tokens, _now()),
+    )
+
+
+def _release(conn, reference: str) -> sqlite3.Row:
+    """Put a hold back. Fails if it was already put back (UNIQUE rule on the ledger)."""
+    hold = conn.execute("SELECT * FROM credit_ledger WHERE kind = 'hold' AND reference = ?", (reference,)).fetchone()
+    _change_balance(conn, hold["user_id"], "release", -hold["amount"], reference, hold["model"])
+    return hold
+
+
+def get_balance(user_id: str) -> int:
+    with _db() as conn:
+        return conn.execute("SELECT balance FROM users WHERE id = ?", (user_id,)).fetchone()[0]
+
+
+def hold_credits(user_id: str, reference: str, amount: int, model: str) -> bool:
+    """Set credits aside. False if the balance is too low."""
+    with _db() as conn:
+        # Check and subtract in ONE statement, so two requests at the same
+        # moment can't both spend the same credits.
+        enough = conn.execute(
+            "UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?", (amount, user_id, amount)
+        ).rowcount
+        if not enough:
+            return False
+        conn.execute(
+            """INSERT INTO credit_ledger (id, user_id, kind, amount, reference, model, created_at)
+               VALUES (?, ?, 'hold', ?, ?, ?, ?)""",
+            (new_id("led"), user_id, -amount, reference, model, _now()),
+        )
+    return True
+
+
+def release_hold(reference: str) -> None:
+    """The request failed: give everything back."""
+    with _db() as conn:
+        _release(conn, reference)
+
+
+def settle_hold(reference: str, used: int, input_tokens: int, output_tokens: int) -> int:
+    """The request worked: give the hold back and charge the real cost. Returns the balance."""
+    with _db() as conn:
+        hold = _release(conn, reference)
+        _change_balance(conn, hold["user_id"], "charge", -used, reference, hold["model"], input_tokens, output_tokens)
+        return conn.execute("SELECT balance FROM users WHERE id = ?", (hold["user_id"],)).fetchone()[0]
+
+
+def record_upload(user_id: str, daily_limit: int) -> bool:
+    """Count an upload. False if the user already reached the limit in the last 24 hours."""
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+    with _db() as conn:
+        return conn.execute(
+            """INSERT INTO upload_log (user_id, created_at) SELECT ?, ?
+               WHERE (SELECT COUNT(*) FROM upload_log WHERE user_id = ? AND created_at > ?) < ?""",
+            (user_id, _now(), user_id, since, daily_limit),
+        ).rowcount == 1
 
 
 # --- Courses -------------------------------------------------------------------

@@ -9,7 +9,8 @@ fakes, so these run offline, fast and free:
 import pytest
 from fastapi.testclient import TestClient
 import config
-from src.generation.llm import LLMError
+from decimal import Decimal
+from src.generation.llm import LLMError, LLMResult
 
 
 @pytest.fixture
@@ -35,16 +36,17 @@ def fake(monkeypatch, tmp_path):
              "material_id": "mat_x", "score": 0.8},
         ]
 
-    def fake_complete(system, user_content, max_tokens):
-        calls["llm"].append({"system": system, "user": user_content})
-        return "**Answer** with $x^2$"
+    def fake_chat(messages, model_id, max_tokens):
+        calls["llm"].append({"system": messages[0]["content"], "user": messages[-1]["content"], "model": model_id})
+        return LLMResult("**Answer** with $x^2$", 1000, 200, Decimal("0.002"))   # 3 credits at 1.5x
 
     monkeypatch.setattr("src.services.ingest.embed_and_store", fake_embed)
     monkeypatch.setattr("src.api.routes.retrieve", fake_retrieve)
     monkeypatch.setattr("src.api.routes.delete_namespace", lambda ns: calls["delete_ns"].append(ns))
     monkeypatch.setattr("src.api.routes.delete_vectors_by_prefix",
                         lambda prefix, namespace="": calls["delete_prefix"].append((prefix, namespace)))
-    monkeypatch.setattr("src.generation.generator.complete", fake_complete)
+    monkeypatch.setattr(config, "CREDIT_MARKUP", Decimal("1.5"))
+    monkeypatch.setattr("src.services.credits.chat", fake_chat)
     return calls
 
 
@@ -55,7 +57,7 @@ def client(fake):
     from src.api.app import create_app
     from src.api.security import current_user
     app = create_app()
-    app.dependency_overrides[current_user] = lambda: storage.get_or_create_user("user-1", "one@example.com")
+    app.dependency_overrides[current_user] = lambda: storage.get_or_create_user("user-1", "one@example.com", 1000)
     with TestClient(app) as c:   # `with` runs startup (creates the database)
         yield c
 
@@ -234,7 +236,7 @@ def test_recap(client):
 def test_llm_failure_returns_502(client, monkeypatch):
     def failing(*a, **k):
         raise LLMError("gemini API error 400: key=abc")
-    monkeypatch.setattr("src.generation.generator.complete", failing)
+    monkeypatch.setattr("src.services.credits.chat", failing)
     course = make_course(client)
     upload(client, course["id"])
     r = client.post(f"/v1/courses/{course['id']}/ask", json={"question": "hi"})

@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from src.generation.llm import LLMError
+from src.services.credits import InsufficientCredits
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +62,12 @@ def register_error_handlers(app: FastAPI) -> None:
         # Covers unknown URLs (404) and wrong methods (405) raised by the framework.
         code = _HTTP_CODES.get(exc.status_code, "HTTP_ERROR")
         return error_response(exc.status_code, code, str(exc.detail))
+
+    @app.exception_handler(InsufficientCredits)
+    async def handle_no_credit(request: Request, exc: InsufficientCredits):
+        return error_response(402, "INSUFFICIENT_CREDITS",
+                              "You don't have enough credits for this. Buy more or choose a cheaper model.",
+                              {"balance": exc.balance, "required": exc.required})
 
     @app.exception_handler(LLMError)
     async def handle_llm_error(request: Request, exc: LLMError):

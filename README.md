@@ -93,6 +93,15 @@ Open **http://localhost:8000/docs** for interactive documentation of every endpo
 3. Poll `GET /v1/jobs/{jobId}` every 1-2 s until `status` is `succeeded` (or `failed`, with a user-safe `error`). `progress` goes 0 to 1.
 4. `POST /v1/courses/{id}/ask` `{"question"}`, `/problems` `{"topic", "count"}`, `/recap` `{"topic"}`. Responses contain Markdown with LaTeX math plus `sources` (file and page).
 
+**Models and credits**
+
+- `GET /v1/models` lists the models a student can pick. Send its `id` as `model` in `ask`, `problems` or `recap`, or leave it out for the default.
+- Each reply returns `creditsUsed` and `balance`; `GET /v1/me` also shows the balance. 1 credit = US$0.001.
+- The most a request could cost is held first, then the real cost is charged and the rest returned. A failed request costs nothing. So `402 INSUFFICIENT_CREDITS` can appear while some credit is left: `details` has `balance` and `required`.
+- The API calls every model through OpenRouter (`OPENROUTER_API_KEY`). `LLM_PROVIDER` only affects the command line. Models and prices are in `MODELS` in `config.py`.
+- In test mode, users start with 1000 credits; log in as `dev-broke` to see the "no credits" screen.
+- Uploads are free, up to `MAX_UPLOADS_PER_DAY` (then `429 UPLOAD_LIMIT_REACHED`).
+
 **Conventions**
 
 - All URLs start with `/v1`. JSON fields are camelCase.
@@ -182,6 +191,7 @@ examHelper/
 │   │   ├── errors.py        # Shared error format
 │   │   └── security.py      # Checks login tokens
 │   ├── services/
+│   │   ├── credits.py       # Charging students for AI replies
 │   │   └── ingest.py        # Background ingestion job
 │   ├── fakes.py             # Canned data when FAKE_SERVICES=true
 │   ├── clients.py           # Shared Cohere / Pinecone / BM25 clients
