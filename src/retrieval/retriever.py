@@ -1,4 +1,6 @@
 # src/retrieval/retriever.py
+import config
+from src import fakes
 from src.clients import get_cohere, get_index, get_bm25
 from config import (
     COHERE_EMBED_MODEL, COHERE_RERANK_MODEL,
@@ -66,6 +68,9 @@ def retrieve(
     namespace: Pinecone namespace to search. The API uses one per course;
                "" is the default namespace used by the CLI.
     """
+    if config.FAKE_SERVICES:
+        return fakes.retrieve(top_k, filter_priority)
+
     co    = get_cohere()
     index = get_index()
     bm25  = get_bm25()

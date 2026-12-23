@@ -27,6 +27,10 @@ def status():
        exam_hint chunks. If it returns results, your priority tag is live
        and filterable. If it returns 0, your ingest used priority="normal".
     """
+    if config.FAKE_SERVICES:
+        print("[yellow]FAKE_SERVICES is on: there is no real index to check.[/yellow]")
+        return
+
     pc    = Pinecone(api_key=config.PINECONE_API_KEY)
     index = pc.Index(config.PINECONE_HYBRID_INDEX_NAME)
 

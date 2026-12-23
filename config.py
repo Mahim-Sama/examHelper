@@ -4,6 +4,15 @@ import os
 
 load_dotenv()
 
+# --- Environment --------------------------------------------------------------
+# "development" (default) or "production". Set production on the real server.
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+
+# true = no calls to Cohere, Pinecone or any LLM; canned data from src/fakes.py
+# is used instead, so no API keys are needed. The API refuses to start with
+# this switched on in production.
+FAKE_SERVICES = os.getenv("FAKE_SERVICES", "false").strip().lower() in ("1", "true", "yes", "on")
+
 # API Keys
 COHERE_API_KEY    = os.getenv("COHERE_API_KEY")
 PINECONE_API_KEY  = os.getenv("PINECONE_API_KEY")

@@ -5,6 +5,8 @@ from cohere.errors import TooManyRequestsError
 from pinecone import ServerlessSpec
 from pinecone.exceptions import NotFoundException
 from .loader import Document
+import config
+from src import fakes
 from src.clients import get_cohere, get_pinecone, get_index, get_bm25
 from config import (
     COHERE_EMBED_MODEL, PINECONE_HYBRID_INDEX_NAME,
@@ -77,6 +79,10 @@ def embed_and_store(
     on_progress: Called with a fraction 0..1 after each batch. When given, the
                  terminal progress bar is not shown (used by background jobs).
     """
+    if config.FAKE_SERVICES:
+        fakes.embed_and_store(on_progress)
+        return
+
     co    = get_cohere()
     index = get_pinecone_index()
     bm25  = get_bm25()
@@ -165,6 +171,8 @@ def delete_vectors_by_prefix(prefix: str, namespace: str = "") -> None:
     Serverless Pinecone can't delete by metadata filter, which is why the API
     puts the material ID at the start of each vector ID.
     """
+    if config.FAKE_SERVICES:
+        return
     index = get_index()
     try:
         for page in index.list(prefix=prefix, namespace=namespace):
@@ -179,6 +187,8 @@ def delete_namespace(namespace: str) -> None:
     """Delete all vectors in a namespace (e.g. when a course is deleted)."""
     if not namespace:
         raise ValueError("Refusing to delete the default namespace.")
+    if config.FAKE_SERVICES:
+        return
     try:
         get_index().delete(delete_all=True, namespace=namespace)
     except NotFoundException:

@@ -47,6 +47,16 @@ Students who start studying a week before a final, or the night before a quiz, a
 
 Ordered so the frontend developer is unblocked as early as possible.
 
+### Paid service build (approved 2026-12-24)
+Accounts, academic chatbot and prepaid credits. Runs on fake services until real keys are bought. This takes priority over the phases below and replaces their auth and per-user model items (students do not bring their own keys).
+- [x] Stage 1: `FAKE_SERVICES` mode, no keys needed. (`src/fakes.py`, done 2026-12-24)
+- [ ] Stage 2: Supabase login; courses, materials and jobs belong to a user; `GET /v1/me`.
+- [ ] Stage 3: model catalogue (one OpenRouter key), credit ledger, hold then charge per request.
+- [ ] Stage 4: academic-only chatbot, course material optional; gatekeeper model + tutor prompt + rate limits.
+- [ ] Stage 5: Stripe credit packs; credit added only by verified webhook.
+- [ ] Stage 6: before launch: Postgres, production keys, pinned versions, provider terms, tax, GDPR (deletion, export, EU data region), refunds.
+- [ ] Stage 7: iOS/Android after the web launch; check in-app purchase rules.
+
 ### Phase 0: Setup that works on any OS
 The team is mixed: the backend owner is on Linux, the frontend developer on Windows, and production servers run Linux. This phase makes the developer/server environment OS-neutral. It is not about what students use. Follow the **Team conventions** section below.
 - [x] Add `.gitattributes` (LF everywhere, CRLF only for `.ps1`/`.bat`) and convert all text files to LF in **one separate commit**. (done 2026-12-20)
@@ -247,4 +257,5 @@ Return **structured JSON** (lists of problems, sources) rather than one big text
 - 2026-12-20: Mixed-OS team (Linux + Windows): LF line endings, Docker as the recommended setup, OS-neutral code (see Team conventions).
 - 2026-12-20: **API v1 built with FastAPI.** Conventions: `/v1` prefix, camelCase JSON, one error shape `{error: {code, message, details}}`, paginated lists `{data, pagination}`, uploads return 202 + `jobId`, one Pinecone namespace per course. Optional shared `APP_API_KEY` until Phase 2 auth.
 - 2026-12-20: API records in **SQLite for now** (`data/app.db`), to move to Postgres with auth.
+- 2026-12-24: **Paid service:** students buy prepaid credits from us and choose a model; we hold one OpenRouter key. Markets: Australia, UK, USA, EU. Stripe for payments, Supabase Auth for login, web app before mobile. Chat is academic only and works without uploads. English only at launch (the Cohere models are English-only).
 - Pending: frontend stack (after discussion with frontend developer).

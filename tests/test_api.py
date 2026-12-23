@@ -18,6 +18,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "APP_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setattr(config, "UPLOAD_DIR", str(tmp_path / "uploads"))
     monkeypatch.setattr(config, "APP_API_KEY", "")
+    monkeypatch.setattr(config, "FAKE_SERVICES", False)
 
     calls = {"embed": [], "delete_ns": [], "delete_prefix": [], "retrieve": [], "llm": []}
 

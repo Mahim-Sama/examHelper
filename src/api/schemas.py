@@ -54,6 +54,7 @@ class Health(APIModel):
     version: str
     llm_provider: str
     llm_model: str
+    fake_services: bool = Field(description="True when replies are canned test data (no real AI or search).")
 
 
 # --- Courses ---------------------------------------------------------------------

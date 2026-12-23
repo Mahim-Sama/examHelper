@@ -14,6 +14,7 @@ import time
 import httpx
 from rich import print
 import config
+from src import fakes
 
 RETRYABLE_STATUS = {429, 500, 502, 503, 504, 529}
 MAX_ATTEMPTS     = 5
@@ -25,6 +26,9 @@ class LLMError(RuntimeError):
 
 def complete(system: str, user_content: str, max_tokens: int) -> str:
     """Send one prompt to the configured LLM and return the response text."""
+    if config.FAKE_SERVICES:
+        return fakes.complete(user_content)
+
     if not config.LLM_API_KEY and config.LLM_PROVIDER != "ollama":
         raise LLMError(
             f"No API key for provider '{config.LLM_PROVIDER}'. "

@@ -24,6 +24,8 @@ cp .env.example .env        # Linux / macOS
 copy .env.example .env      # Windows
 ```
 
+**No keys yet?** Keep `FAKE_SERVICES=true` (the value in `.env.example`). The whole API then runs on canned test data: nothing is charged and no keys are needed. `GET /v1/health` shows `"fakeServices": true` in this mode. Set it to `false` and add your keys for real answers. The server refuses to start with it on when `APP_ENV=production`.
+
 `.env.example` lists every variable with comments. Only the key for the LLM provider you choose is needed. Never commit `.env`.
 
 ## Setup
@@ -179,6 +181,7 @@ examHelper/
 │   │   └── security.py      # Optional API key
 │   ├── services/
 │   │   └── ingest.py        # Background ingestion job
+│   ├── fakes.py             # Canned data when FAKE_SERVICES=true
 │   ├── clients.py           # Shared Cohere / Pinecone / BM25 clients
 │   ├── storage.py           # SQLite: courses, materials, jobs
 │   ├── ingestion/

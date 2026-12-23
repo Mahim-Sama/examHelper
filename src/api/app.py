@@ -21,10 +21,16 @@ API_VERSION = "0.1.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+log = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Runs once at startup (before the first request).
+    if config.FAKE_SERVICES:
+        if config.APP_ENV == "production":
+            raise RuntimeError("FAKE_SERVICES must be off when APP_ENV=production.")
+        log.warning("FAKE_SERVICES is on: replies and search results are canned test data.")
     storage.init_db()
     Path(config.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
     yield
@@ -60,7 +66,8 @@ def create_app() -> FastAPI:
     @app.get("/v1/health", response_model=Health, tags=["health"])
     def health():
         """Is the server up? No API key needed. Also shows which LLM is configured."""
-        return Health(version=API_VERSION, llm_provider=config.LLM_PROVIDER, llm_model=config.LLM_MODEL)
+        return Health(version=API_VERSION, llm_provider=config.LLM_PROVIDER, llm_model=config.LLM_MODEL,
+                      fake_services=config.FAKE_SERVICES)
 
     app.include_router(router)
     return app
