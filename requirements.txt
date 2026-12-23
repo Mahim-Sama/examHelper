@@ -17,3 +17,4 @@ rich
 fastapi
 uvicorn[standard]
 python-multipart
+PyJWT[crypto]

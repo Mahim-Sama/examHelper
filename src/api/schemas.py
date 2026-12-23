@@ -57,6 +57,14 @@ class Health(APIModel):
     fake_services: bool = Field(description="True when replies are canned test data (no real AI or search).")
 
 
+# --- Account ---------------------------------------------------------------------
+
+class User(APIModel):
+    id: str
+    email: str | None
+    created_at: str
+
+
 # --- Courses ---------------------------------------------------------------------
 
 class CourseCreate(APIModel):

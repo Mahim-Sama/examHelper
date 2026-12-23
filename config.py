@@ -106,10 +106,9 @@ TOP_K_FETCH         = 20
 # fetch-then-rerank pattern.
 COHERE_RERANK_MODEL = "rerank-english-v3.0"
 # --- HTTP API (src/api) -------------------------------------------------------
-# Shared secret for the API until real user logins exist (Phase 2).
-# If set, every request except /v1/health needs: Authorization: Bearer <APP_API_KEY>
-# Leave empty only on your own machine.
-APP_API_KEY = os.getenv("APP_API_KEY", "")
+# Supabase project address, e.g. https://abcdefgh.supabase.co. Used to check
+# login tokens. Not a secret. Not needed while FAKE_SERVICES is on.
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 
 # Frontend origins allowed to call the API from a browser (comma-separated).
 # Defaults cover common local dev servers: Next.js/React (3000), Vite (5173),

@@ -98,7 +98,9 @@ Open **http://localhost:8000/docs** for interactive documentation of every endpo
 - All URLs start with `/v1`. JSON fields are camelCase.
 - Errors always look like `{"error": {"code": "COURSE_NOT_FOUND", "message": "...", "details": null}}`. Branch on `code`.
 - Lists are paginated: `?page=1&pageSize=20` returns `{"data": [...], "pagination": {...}}`.
-- If `APP_API_KEY` is set, send `Authorization: Bearer <key>` (not needed for `/v1/health`). Set it before exposing the API beyond your machine.
+- Every request except `/v1/health` needs a login: `Authorization: Bearer <token>`. The app gets the token from Supabase Auth; the backend needs `SUPABASE_URL` in `.env` to check it. With `FAKE_SERVICES=true`, use `dev-alice` (or any `dev-<name>`) as the token.
+- On `401` with code `TOKEN_EXPIRED`, refresh the Supabase session and retry. On `503` with `AUTH_UNAVAILABLE`, keep the user logged in and retry later.
+- `GET /v1/me` returns the logged-in user. Users only see their own courses, materials and jobs; anyone else's return `404`.
 - Each course has its own search space; material from one course never appears in another.
 
 ## Tests
@@ -178,12 +180,12 @@ examHelper/
 │   │   ├── routes.py        # /v1 endpoints
 │   │   ├── schemas.py       # Request/response contract (shown in /docs)
 │   │   ├── errors.py        # Shared error format
-│   │   └── security.py      # Optional API key
+│   │   └── security.py      # Checks login tokens
 │   ├── services/
 │   │   └── ingest.py        # Background ingestion job
 │   ├── fakes.py             # Canned data when FAKE_SERVICES=true
 │   ├── clients.py           # Shared Cohere / Pinecone / BM25 clients
-│   ├── storage.py           # SQLite: courses, materials, jobs
+│   ├── storage.py           # SQLite: users, courses, materials, jobs
 │   ├── ingestion/
 │   │   ├── loader.py        # Load PDFs, text, images (OCR)
 │   │   ├── chunker.py       # Split documents into overlapping chunks
@@ -229,4 +231,5 @@ Free-tier limits change often; check each provider's pricing page.
 | `pytesseract` + `Pillow` | Handwritten note OCR |
 | `rich` | CLI formatting |
 | `fastapi` / `uvicorn` / `python-multipart` | HTTP API, server, file uploads |
+| `PyJWT[crypto]` | Checks Supabase login tokens |
 | `python-dotenv` | `.env` loading |

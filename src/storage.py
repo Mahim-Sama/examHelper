@@ -1,6 +1,9 @@
 # src/storage.py
 """
-The API's own records: courses, materials (uploaded files) and jobs.
+The API's own records: users, courses, materials (uploaded files) and jobs.
+
+Every course belongs to one user. Functions that read on behalf of a student
+take user_id and return nothing for someone else's data.
 
 Uses SQLite: a whole database in one file (data/app.db), built into Python,
 no server to run. Good enough for development and a small launch. In Phase 2
@@ -18,12 +21,20 @@ from pathlib import Path
 import config
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id          TEXT PRIMARY KEY,        -- the user's ID in Supabase Auth
+    email       TEXT,
+    created_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS courses (
     id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name        TEXT NOT NULL,
     exam_date   TEXT,
     created_at  TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_courses_user ON courses(user_id);
 
 CREATE TABLE IF NOT EXISTS materials (
     id           TEXT PRIMARY KEY,
@@ -77,6 +88,12 @@ def init_db() -> None:
     """Create tables if needed. Jobs left running by a crash/restart are marked failed."""
     Path(config.APP_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     with _db() as conn:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(courses)")}
+        if columns and "user_id" not in columns:
+            raise RuntimeError(
+                f"{config.APP_DB_PATH} was made by an older version without user accounts. "
+                "Move or delete that file, then start again."
+            )
         conn.executescript(SCHEMA)
         msg = "The server restarted while this was processing. Please upload the file again."
         conn.execute(
@@ -103,28 +120,46 @@ def _page(conn, sql_rows: str, sql_count: str, params: tuple, offset: int, limit
     return [dict(r) for r in rows], total
 
 
+# --- Users ---------------------------------------------------------------------
+
+def get_or_create_user(user_id: str, email: str | None) -> dict:
+    """Find the user, adding them on their first request. Keeps the email up to date."""
+    with _db() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None or row["email"] != email:
+            # ON CONFLICT: two first requests arriving together must not clash.
+            conn.execute(
+                """INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)
+                   ON CONFLICT (id) DO UPDATE SET email = excluded.email""",
+                (user_id, email, _now()),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return dict(row)
+
+
 # --- Courses -------------------------------------------------------------------
 
-def create_course(name: str, exam_date: str | None) -> dict:
-    course = {"id": new_id("crs"), "name": name, "exam_date": exam_date, "created_at": _now()}
+def create_course(user_id: str, name: str, exam_date: str | None) -> dict:
+    course = {"id": new_id("crs"), "user_id": user_id, "name": name, "exam_date": exam_date, "created_at": _now()}
     with _db() as conn:
         conn.execute(
-            "INSERT INTO courses (id, name, exam_date, created_at) VALUES (:id, :name, :exam_date, :created_at)",
+            "INSERT INTO courses (id, user_id, name, exam_date, created_at) "
+            "VALUES (:id, :user_id, :name, :exam_date, :created_at)",
             course,
         )
     return course
 
 
-def get_course(course_id: str) -> dict | None:
+def get_course(course_id: str, user_id: str) -> dict | None:
     with _db() as conn:
-        row = conn.execute("SELECT * FROM courses WHERE id = ?", (course_id,)).fetchone()
+        row = conn.execute("SELECT * FROM courses WHERE id = ? AND user_id = ?", (course_id, user_id)).fetchone()
     return dict(row) if row else None
 
 
-def list_courses(offset: int, limit: int) -> tuple[list[dict], int]:
+def list_courses(user_id: str, offset: int, limit: int) -> tuple[list[dict], int]:
     with _db() as conn:
-        return _page(conn, "SELECT * FROM courses ORDER BY created_at DESC, id",
-                     "SELECT COUNT(*) FROM courses", (), offset, limit)
+        return _page(conn, "SELECT * FROM courses WHERE user_id = ? ORDER BY created_at DESC, id",
+                     "SELECT COUNT(*) FROM courses WHERE user_id = ?", (user_id,), offset, limit)
 
 
 def delete_course(course_id: str) -> None:
@@ -194,9 +229,16 @@ def create_job(kind: str, material_id: str | None = None) -> dict:
     return job
 
 
-def get_job(job_id: str) -> dict | None:
+def get_job(job_id: str, user_id: str) -> dict | None:
+    """A job belongs to whoever owns the course its material is in."""
     with _db() as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        row = conn.execute(
+            """SELECT jobs.* FROM jobs
+               JOIN materials ON materials.id = jobs.material_id
+               JOIN courses   ON courses.id   = materials.course_id
+               WHERE jobs.id = ? AND courses.user_id = ?""",
+            (job_id, user_id),
+        ).fetchone()
     return dict(row) if row else None
 
 

@@ -23,19 +23,19 @@ from .errors import APIError
 from .schemas import (
     AskRequest, AskResponse, Course, CourseCreate, ErrorResponse, Job, Material,
     MaterialType, MaterialUploadResponse, Page, Pagination, ProblemsRequest,
-    ProblemsResponse, RecapRequest, RecapResponse, Source,
+    ProblemsResponse, RecapRequest, RecapResponse, Source, User,
 )
-from .security import require_api_key
+from .security import current_user
 
 log = logging.getLogger(__name__)
 
-# Every route below requires the API key (when one is configured) and
+# Every route below requires a logged-in user and
 # documents the shared error format in /docs.
 router = APIRouter(
     prefix="/v1",
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(current_user)],
     responses={
-        401: {"model": ErrorResponse, "description": "Missing or invalid API key"},
+        401: {"model": ErrorResponse, "description": "Not logged in, or the session expired"},
         422: {"model": ErrorResponse, "description": "Invalid request"},
     },
 )
@@ -50,14 +50,16 @@ def _pagination(page: int, page_size: int, total: int) -> Pagination:
                       total_pages=math.ceil(total / page_size) if total else 0)
 
 
-def _get_course_or_404(course_id: str) -> dict:
-    course = storage.get_course(course_id)
+def _get_course_or_404(course_id: str, user: dict) -> dict:
+    """Someone else's course gives the same 404 as a missing one, so IDs can't be probed."""
+    course = storage.get_course(course_id, user["id"])
     if course is None:
         raise APIError(404, "COURSE_NOT_FOUND", f"Course '{course_id}' does not exist.")
     return course
 
 
-def _get_material_or_404(course_id: str, material_id: str) -> dict:
+def _get_material_or_404(course_id: str, material_id: str, user: dict) -> dict:
+    _get_course_or_404(course_id, user)
     material = storage.get_material(material_id)
     if material is None or material["course_id"] != course_id:
         raise APIError(404, "MATERIAL_NOT_FOUND", f"Material '{material_id}' does not exist in this course.")
@@ -68,9 +70,9 @@ def _course_upload_dir(course_id: str) -> Path:
     return Path(config.UPLOAD_DIR) / course_id
 
 
-def _retrieve_for_course(course_id: str, query: str) -> list[dict]:
+def _retrieve_for_course(course_id: str, query: str, user: dict) -> list[dict]:
     """Search one course's material. Fails clearly if nothing is ready yet."""
-    _get_course_or_404(course_id)
+    _get_course_or_404(course_id, user)
     if storage.count_materials(course_id, status="ready") == 0:
         raise APIError(409, "NO_MATERIALS",
                        "This course has no processed material yet. Upload a file and wait for it to finish.")
@@ -92,31 +94,40 @@ def _sources(chunks: list[dict]) -> list[Source]:
     return sources
 
 
+# --- Account ---------------------------------------------------------------------
+
+@router.get("/me", response_model=User, tags=["account"])
+def get_me(user: dict = Depends(current_user)):
+    """The logged-in user. Call it after login to check that the token works."""
+    return user
+
+
 # --- Courses ---------------------------------------------------------------------
 
 @router.post("/courses", response_model=Course, status_code=status.HTTP_201_CREATED, tags=["courses"])
-def create_course(body: CourseCreate):
+def create_course(body: CourseCreate, user: dict = Depends(current_user)):
     """Create a course (one subject/exam). Materials and questions belong to a course."""
     exam_date = body.exam_date.isoformat() if body.exam_date else None
-    return storage.create_course(body.name.strip(), exam_date)
+    return storage.create_course(user["id"], body.name.strip(), exam_date)
 
 
 @router.get("/courses", response_model=Page[Course], tags=["courses"])
-def list_courses(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100, alias="pageSize")):
-    rows, total = storage.list_courses(offset=(page - 1) * page_size, limit=page_size)
+def list_courses(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100, alias="pageSize"),
+                 user: dict = Depends(current_user)):
+    rows, total = storage.list_courses(user["id"], offset=(page - 1) * page_size, limit=page_size)
     return Page[Course](data=rows, pagination=_pagination(page, page_size, total))
 
 
 @router.get("/courses/{course_id}", response_model=Course, responses=NOT_FOUND, tags=["courses"])
-def get_course(course_id: str):
-    return _get_course_or_404(course_id)
+def get_course(course_id: str, user: dict = Depends(current_user)):
+    return _get_course_or_404(course_id, user)
 
 
 @router.delete("/courses/{course_id}", status_code=status.HTTP_204_NO_CONTENT,
                responses={**NOT_FOUND, 409: {"model": ErrorResponse}}, tags=["courses"])
-def delete_course(course_id: str):
+def delete_course(course_id: str, user: dict = Depends(current_user)):
     """Delete a course with all its materials, uploaded files and search data."""
-    _get_course_or_404(course_id)
+    _get_course_or_404(course_id, user)
     if storage.count_materials(course_id, status="processing") > 0:
         raise APIError(409, "COURSE_BUSY", "A file in this course is still processing. Try again when it finishes.")
     delete_namespace(course_id)
@@ -136,12 +147,13 @@ def upload_material(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(description="PDF, TXT, MD, PNG, JPG or JPEG"),
     material_type: MaterialType = Form(MaterialType.normal, alias="type"),
+    user: dict = Depends(current_user),
 ):
     """
     Upload one file. Returns immediately with **202 Accepted**; processing runs
     in the background. Poll `GET /v1/jobs/{jobId}` for progress.
     """
-    _get_course_or_404(course_id)
+    _get_course_or_404(course_id, user)
 
     filename = Path(file.filename or "upload").name[:255]   # drop any folder path the client sent
     ext = Path(filename).suffix.lower()
@@ -181,23 +193,24 @@ def upload_material(
 
 @router.get("/courses/{course_id}/materials", response_model=Page[Material], responses=NOT_FOUND, tags=["materials"])
 def list_materials(course_id: str, page: int = Query(1, ge=1),
-                   page_size: int = Query(20, ge=1, le=100, alias="pageSize")):
-    _get_course_or_404(course_id)
+                   page_size: int = Query(20, ge=1, le=100, alias="pageSize"),
+                   user: dict = Depends(current_user)):
+    _get_course_or_404(course_id, user)
     rows, total = storage.list_materials(course_id, offset=(page - 1) * page_size, limit=page_size)
     return Page[Material](data=rows, pagination=_pagination(page, page_size, total))
 
 
 @router.get("/courses/{course_id}/materials/{material_id}", response_model=Material,
             responses=NOT_FOUND, tags=["materials"])
-def get_material(course_id: str, material_id: str):
-    return _get_material_or_404(course_id, material_id)
+def get_material(course_id: str, material_id: str, user: dict = Depends(current_user)):
+    return _get_material_or_404(course_id, material_id, user)
 
 
 @router.delete("/courses/{course_id}/materials/{material_id}", status_code=status.HTTP_204_NO_CONTENT,
                responses={**NOT_FOUND, 409: {"model": ErrorResponse}}, tags=["materials"])
-def delete_material(course_id: str, material_id: str):
+def delete_material(course_id: str, material_id: str, user: dict = Depends(current_user)):
     """Delete one file and its search data."""
-    material = _get_material_or_404(course_id, material_id)
+    material = _get_material_or_404(course_id, material_id, user)
     if material["status"] == "processing":
         raise APIError(409, "MATERIAL_PROCESSING", "This file is still processing. Try again when it finishes.")
     delete_vectors_by_prefix(f"{material_id}_", namespace=course_id)
@@ -210,9 +223,9 @@ def delete_material(course_id: str, material_id: str):
 # --- Jobs ------------------------------------------------------------------------
 
 @router.get("/jobs/{job_id}", response_model=Job, responses=NOT_FOUND, tags=["jobs"])
-def get_job(job_id: str):
+def get_job(job_id: str, user: dict = Depends(current_user)):
     """Progress of a background job. Poll every 1-2 seconds until `succeeded` or `failed`."""
-    job = storage.get_job(job_id)
+    job = storage.get_job(job_id, user["id"])
     if job is None:
         raise APIError(404, "JOB_NOT_FOUND", f"Job '{job_id}' does not exist.")
     return job
@@ -225,24 +238,24 @@ STUDY_ERRORS = {**NOT_FOUND, 409: {"model": ErrorResponse, "description": "No pr
 
 
 @router.post("/courses/{course_id}/ask", response_model=AskResponse, responses=STUDY_ERRORS, tags=["study"])
-def ask(course_id: str, body: AskRequest):
+def ask(course_id: str, body: AskRequest, user: dict = Depends(current_user)):
     """Answer a question using only this course's material, with sources."""
-    chunks = _retrieve_for_course(course_id, body.question)
+    chunks = _retrieve_for_course(course_id, body.question, user)
     answer = answer_question(body.question, chunks)
     return AskResponse(answer=answer, sources=_sources(chunks))
 
 
 @router.post("/courses/{course_id}/problems", response_model=ProblemsResponse, responses=STUDY_ERRORS, tags=["study"])
-def problems(course_id: str, body: ProblemsRequest):
+def problems(course_id: str, body: ProblemsRequest, user: dict = Depends(current_user)):
     """Generate practice problems with solutions on a topic."""
-    chunks = _retrieve_for_course(course_id, body.topic)
+    chunks = _retrieve_for_course(course_id, body.topic, user)
     markdown = generate_problems(chunks, n=body.count, topic=body.topic)
     return ProblemsResponse(markdown=markdown, sources=_sources(chunks))
 
 
 @router.post("/courses/{course_id}/recap", response_model=RecapResponse, responses=STUDY_ERRORS, tags=["study"])
-def recap(course_id: str, body: RecapRequest):
+def recap(course_id: str, body: RecapRequest, user: dict = Depends(current_user)):
     """Generate a dense exam-prep summary of a topic."""
-    chunks = _retrieve_for_course(course_id, body.topic)
+    chunks = _retrieve_for_course(course_id, body.topic, user)
     markdown = recap_topic(body.topic, chunks)
     return RecapResponse(markdown=markdown, sources=_sources(chunks))

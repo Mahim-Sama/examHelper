@@ -17,7 +17,6 @@ def fake(monkeypatch, tmp_path):
     """Point storage at a temp folder and record calls to external services."""
     monkeypatch.setattr(config, "APP_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setattr(config, "UPLOAD_DIR", str(tmp_path / "uploads"))
-    monkeypatch.setattr(config, "APP_API_KEY", "")
     monkeypatch.setattr(config, "FAKE_SERVICES", False)
 
     calls = {"embed": [], "delete_ns": [], "delete_prefix": [], "retrieve": [], "llm": []}
@@ -51,8 +50,13 @@ def fake(monkeypatch, tmp_path):
 
 @pytest.fixture
 def client(fake):
+    """A client logged in as one test student. Real token checks: see test_auth.py."""
+    from src import storage
     from src.api.app import create_app
-    with TestClient(create_app()) as c:   # `with` runs startup (creates the database)
+    from src.api.security import current_user
+    app = create_app()
+    app.dependency_overrides[current_user] = lambda: storage.get_or_create_user("user-1", "one@example.com")
+    with TestClient(app) as c:   # `with` runs startup (creates the database)
         yield c
 
 
@@ -76,21 +80,13 @@ def assert_error(response, status, code):
     assert body["error"]["message"]
 
 
-# --- Health and auth ---------------------------------------------------------------
+# --- Health ------------------------------------------------------------------------
 
-def test_health_needs_no_key(client, monkeypatch):
-    monkeypatch.setattr(config, "APP_API_KEY", "secret")
+def test_health(client):
     r = client.get("/v1/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
     assert "llmProvider" in r.json()
-
-
-def test_api_key_required_when_configured(client, monkeypatch):
-    monkeypatch.setattr(config, "APP_API_KEY", "secret")
-    assert_error(client.get("/v1/courses"), 401, "UNAUTHORIZED")
-    assert_error(client.get("/v1/courses", headers={"Authorization": "Bearer wrong"}), 401, "UNAUTHORIZED")
-    assert client.get("/v1/courses", headers={"Authorization": "Bearer secret"}).status_code == 200
 
 
 # --- Courses -----------------------------------------------------------------------

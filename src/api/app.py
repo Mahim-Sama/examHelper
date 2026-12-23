@@ -47,7 +47,8 @@ def create_app() -> FastAPI:
             "ask questions, generate problems or recaps.\n\n"
             "**Errors** always look like `{\"error\": {\"code\", \"message\", \"details\"}}`. "
             "Branch on `code`.\n\n"
-            "**Auth:** if the server has `APP_API_KEY` set, click *Authorize* and paste it."
+            "**Login:** click *Authorize* and paste a Supabase access token. In test mode "
+            "(`fakeServices` is true in `/v1/health`), type `dev-alice` or any `dev-<name>`."
         ),
         lifespan=lifespan,
     )
@@ -65,7 +66,7 @@ def create_app() -> FastAPI:
 
     @app.get("/v1/health", response_model=Health, tags=["health"])
     def health():
-        """Is the server up? No API key needed. Also shows which LLM is configured."""
+        """Is the server up? No login needed. Also shows which LLM is configured."""
         return Health(version=API_VERSION, llm_provider=config.LLM_PROVIDER, llm_model=config.LLM_MODEL,
                       fake_services=config.FAKE_SERVICES)
 

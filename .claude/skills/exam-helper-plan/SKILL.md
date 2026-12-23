@@ -50,7 +50,7 @@ Ordered so the frontend developer is unblocked as early as possible.
 ### Paid service build (approved 2026-12-24)
 Accounts, academic chatbot and prepaid credits. Runs on fake services until real keys are bought. This takes priority over the phases below and replaces their auth and per-user model items (students do not bring their own keys).
 - [x] Stage 1: `FAKE_SERVICES` mode, no keys needed. (`src/fakes.py`, done 2026-12-24)
-- [ ] Stage 2: Supabase login; courses, materials and jobs belong to a user; `GET /v1/me`.
+- [x] Stage 2: Supabase login; courses, materials and jobs belong to a user; `GET /v1/me`. (`src/api/security.py`, done 2026-12-24; still to test against a real Supabase project)
 - [ ] Stage 3: model catalogue (one OpenRouter key), credit ledger, hold then charge per request.
 - [ ] Stage 4: academic-only chatbot, course material optional; gatekeeper model + tutor prompt + rate limits.
 - [ ] Stage 5: Stripe credit packs; credit added only by verified webhook.
@@ -258,4 +258,5 @@ Return **structured JSON** (lists of problems, sources) rather than one big text
 - 2026-12-20: **API v1 built with FastAPI.** Conventions: `/v1` prefix, camelCase JSON, one error shape `{error: {code, message, details}}`, paginated lists `{data, pagination}`, uploads return 202 + `jobId`, one Pinecone namespace per course. Optional shared `APP_API_KEY` until Phase 2 auth.
 - 2026-12-20: API records in **SQLite for now** (`data/app.db`), to move to Postgres with auth.
 - 2026-12-24: **Paid service:** students buy prepaid credits from us and choose a model; we hold one OpenRouter key. Markets: Australia, UK, USA, EU. Stripe for payments, Supabase Auth for login, web app before mobile. Chat is academic only and works without uploads. English only at launch (the Cohere models are English-only).
+- 2026-12-24: Shared `APP_API_KEY` removed; every request except health needs a user token.
 - Pending: frontend stack (after discussion with frontend developer).

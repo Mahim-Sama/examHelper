@@ -10,7 +10,6 @@ from src import fakes
 def fake_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "APP_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setattr(config, "UPLOAD_DIR", str(tmp_path / "uploads"))
-    monkeypatch.setattr(config, "APP_API_KEY", "")
     monkeypatch.setattr(config, "APP_ENV", "development")
     monkeypatch.setattr(config, "FAKE_SERVICES", True)
     monkeypatch.setattr(config, "LLM_API_KEY", "")
@@ -29,7 +28,7 @@ def fake_mode(monkeypatch, tmp_path):
 
 def test_full_flow_without_keys(fake_mode):
     from src.api.app import create_app
-    with TestClient(create_app()) as client:
+    with TestClient(create_app(), headers={"Authorization": "Bearer dev-alice"}) as client:
         assert client.get("/v1/health").json()["fakeServices"] is True
 
         course_id = client.post("/v1/courses", json={"name": "Stats"}).json()["id"]
