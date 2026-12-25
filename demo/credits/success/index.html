@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<!-- The backend sends students to /credits/success after checkout. Hand over to the app. -->
+<meta charset="utf-8"><title>Returning to ExamHelper</title>
+<script>
+const query = new URLSearchParams(location.search);
+query.set("result", "success");
+location.replace("/?" + query);
+</script>

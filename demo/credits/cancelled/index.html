@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<!-- The backend sends students to /credits/cancelled after checkout. Hand over to the app. -->
+<meta charset="utf-8"><title>Returning to ExamHelper</title>
+<script>
+const query = new URLSearchParams(location.search);
+query.set("result", "cancelled");
+location.replace("/?" + query);
+</script>

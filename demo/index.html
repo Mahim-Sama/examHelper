@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExamHelper demo</title>
+<meta name="claude:search" content="A clickable demo of ExamHelper, a study app for students with exams coming up. The home screen has a big countdown to the next exam and a calendar with exam days in colour. Inside a course, chat about the material, generate practice problems with hidden solutions, write a recap sheet, and upload files. Also shows buying credits. Bright colour blocks, rounded shapes, light and dark modes; yellow marks what comes from the student's own notes. Runs on sample data.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Gabarito:wght@700;800&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar"></header>
+<nav id="rail" aria-label="Main"></nav>
+<div id="shade" data-act="close-menu"></div>
+<main id="main"><p class="card soft">Opening your courses…</p></main>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script src="api.js"></script>
+<script src="mock.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,263 @@
+/* Bright colour blocks with near-black text on them, in both light and dark.
+   Each course owns one block colour (--c). Yellow is the highlighter: in
+   answers it only marks what came from the student's own material. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#ebeaf2, #0f0e14);
+  --paper: light-dark(#ffffff, #1b1a23);
+  --tint: light-dark(#f3f2f8, #282632);
+  --ink: light-dark(#17151f, #f7f6fb);
+  --on-ink: light-dark(#ffffff, #17151f);
+  --soft: light-dark(#5f5b70, #aeaabf);
+  --line: light-dark(#e1dfeb, #373443);
+  --edge: light-dark(#8e8a9f, #777389);
+  --link: light-dark(#4a35e8, #b8adff);
+  --red: light-dark(#d01f45, #ff8fa3);
+  --mark: #ffe03a;
+  --dark: #17151f;          /* text on any bright block */
+  --c: #a99bff;
+}
+:root[data-theme=light] { color-scheme: light }
+:root[data-theme=dark] { color-scheme: dark }
+.c0 { --c: #6cc4ff } .c1 { --c: #ff94c8 } .c2 { --c: #ffa24a } .c3 { --c: #57dfa6 } .c4 { --c: #a99bff }
+
+* { box-sizing: border-box; min-width: 0 }
+html { scrollbar-gutter: stable }
+body {
+  margin: 0; min-height: 100dvh; display: grid; grid-template-columns: 268px minmax(0, 1fr);
+  background: var(--ground); color: var(--ink);
+  font: 400 16px/1.6 Figtree, "Segoe UI", system-ui, sans-serif;
+}
+h1, h2, h3, p { margin: 0 }
+h1, h2, h3, .brand, .badge, .pack b, .tile b { font-family: Gabarito, Figtree, sans-serif }
+h1 { font-size: clamp(34px, 4.6vw, 56px); font-weight: 800; line-height: 1; letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere }
+h2 { font-size: 23px; font-weight: 700; line-height: 1.2 }
+h3 { font-size: 18px; font-weight: 700; line-height: 1.3 }
+small, .small { font-size: 14px }
+.soft { color: var(--soft) }
+.icon { width: 21px; height: 21px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 2px }
+
+/* --- Controls --- */
+button, input, select, textarea { font: inherit; color: inherit }
+button { cursor: pointer; min-height: 46px; padding: 10px 20px; border: 0; border-radius: 99px; background: var(--tint); font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; line-height: 1.3; transition: scale .12s }
+button:active:not(:disabled) { scale: .97 }
+button:hover { background: var(--line) }
+button:disabled { opacity: .5; cursor: default }
+button.primary { background: var(--ink); color: var(--on-ink) }
+button.primary:hover { background: color-mix(in srgb, var(--ink), var(--paper) 18%) }
+button.danger { color: var(--red) }
+button.bare { background: none; padding-inline: 13px }
+button.bare:hover { background: var(--tint) }
+input, select { height: 50px }
+input, select, textarea { width: 100%; padding: 10px 16px; border: 2px solid transparent; border-radius: 16px; background: var(--tint) }
+input:hover, select:hover { border-color: var(--line) }
+input:focus, select:focus { border-color: var(--link); outline: 0 }
+textarea { resize: none; display: block }
+::placeholder { color: var(--soft); opacity: 1 }
+option { background: var(--paper); color: var(--ink) }
+label { display: grid; gap: 7px; font-weight: 600; font-size: 15px }
+label > * { font-weight: 400; font-size: 16px }
+
+/* --- Sidebar --- */
+#rail { padding: 24px 6px 18px 18px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100dvh; overflow-y: auto; background: var(--ground) }
+.brand { display: flex; align-items: center; gap: 11px; font-size: 23px; font-weight: 800; letter-spacing: -.01em; padding: 0 8px 22px }
+.brand svg { width: 38px; height: 38px; flex: none }
+#rail button { background: none; justify-content: flex-start; text-align: left; padding: 9px 12px; gap: 12px; width: 100%; border-radius: 16px }
+#rail button:hover { background: var(--line) }
+#rail button[aria-current] { background: var(--ink); color: var(--on-ink) }
+#rail h2 { font: 600 14px/1.4 Figtree, sans-serif; color: var(--soft); padding: 20px 12px 6px }
+#rail .name { flex: 1; overflow-wrap: anywhere }
+#rail .due { font-size: 14px; font-weight: 500; white-space: nowrap; opacity: .75 }
+.letter { width: 32px; height: 32px; border-radius: 10px; background: var(--c); color: var(--dark); display: grid; place-items: center; font: 800 17px/1 Gabarito, sans-serif; flex: none }
+#rail .letter { margin-left: -5px; margin-right: -6px }
+#rail .end { margin-top: auto; padding-top: 20px }
+#rail .status { padding: 8px 12px 0; line-height: 1.4; color: var(--soft) }
+#bar, #shade { display: none }
+
+/* --- Page --- */
+main { display: flex; flex-direction: column; gap: 16px; padding: 18px clamp(12px, 1.6vw, 24px); width: 100%; max-width: 1320px }
+.card { background: var(--paper); border-radius: 30px; padding: clamp(18px, 2.4vw, 32px) }
+.lede { font-size: 18px; margin-top: 10px; max-width: 60ch }
+.titlebar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px }
+
+/* --- Home --- */
+.top { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px }
+.hero { background: var(--c); color: var(--dark); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 20px 24px; align-items: center; --link: var(--dark) }
+.hero .say { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; align-self: stretch }
+.hero .go { display: flex; flex-wrap: wrap; gap: 8px; align-self: end }
+.hero > .go { grid-column: 1 / -1 }
+.hero button { background: #ffffff8c; color: var(--dark) }
+.hero button:hover { background: #ffffffd9 }
+.hero button.primary { background: var(--dark); color: #fff }
+.badge { width: clamp(170px, 19vw, 250px); aspect-ratio: 1; display: grid; place-items: center; position: relative; text-align: center; color: var(--dark) }
+.badge svg { position: absolute; inset: 0; fill: var(--mark) }
+.badge span { position: relative; font-size: clamp(80px, 9vw, 122px); font-weight: 800; line-height: .8; letter-spacing: -.04em; rotate: -5deg }
+.badge small { display: block; font-size: 20px; letter-spacing: 0; line-height: 1; margin-top: 16px }
+.calendar { width: calc(100% + 8px); table-layout: fixed; border-spacing: 4px; margin: 0 -4px }
+.calendar th { font-size: 14px; font-weight: 600; color: var(--soft); padding: 4px 0 }
+.calendar td { text-align: center; padding: 0 }
+.calendar .day, .calendar button { display: grid; place-items: center; width: 100%; height: 56px; min-height: 0; padding: 0; border-radius: 16px; font-weight: 600; background: var(--tint) }
+.calendar .past .day { background: none; color: var(--soft); font-weight: 400 }
+.calendar .today .day { background: var(--ink); color: var(--on-ink) }
+.calendar button { background: var(--c); color: var(--dark); font: 800 20px/1 Gabarito, sans-serif }
+.calendar .today button { box-shadow: inset 0 0 0 3px var(--dark) }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px }
+.tile { min-height: 168px; border-radius: 30px; background: var(--c); color: var(--dark); padding: 20px 22px; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; text-align: left }
+.tile:hover { background: color-mix(in srgb, var(--c), #fff 22%) }
+.tile b { font-size: 25px; font-weight: 800; line-height: 1.1; overflow-wrap: anywhere }
+.tile > span { display: flex; justify-content: space-between; align-items: center; width: 100%; font-weight: 600 }
+.tile.add { background: none; color: var(--ink); border: 2.5px dashed var(--edge) }
+.tile.add:hover { background: var(--line) }
+.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px }
+.list button { width: calc(100% + 24px); margin-inline: -12px; justify-content: flex-start; text-align: left; padding: 10px 12px; gap: 14px; border-radius: 18px; background: none }
+.list button:hover { background: var(--tint) }
+.list .text { flex: 1; display: grid; gap: 1px; overflow-wrap: anywhere }
+.list .text small { font-weight: 400; color: var(--soft) }
+
+/* --- Course header --- */
+.band { background: var(--c); color: var(--dark); border-radius: 30px; padding: 28px clamp(18px, 2.4vw, 32px) 18px; --link: var(--dark) }
+.band .line { display: flex; justify-content: space-between; align-items: center; gap: 20px }
+.when { background: var(--mark); border-radius: 99px; padding: 10px 20px; font-weight: 700; flex: none; rotate: 2deg; line-height: 1.25; text-align: center }
+.when small { display: block; font-weight: 500 }
+.tabs { display: flex; justify-content: space-between; gap: 8px; margin-top: 26px }
+.tabs > div { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none }
+.tabs button { flex: none; background: #ffffff66; color: var(--dark) }
+.tabs button:hover { background: #ffffffbf }
+.tabs button[aria-selected=true] { background: var(--dark); color: #fff }
+.tabs button:focus-visible { outline-offset: -5px }
+.tabs button[aria-selected=true]:focus-visible { outline-color: #fff }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 16px; flex: 1 }
+.cols.one { grid-template-columns: minmax(0, 1fr) }
+.cols > section { display: flex; flex-direction: column }
+
+/* --- Side panel: the course's files --- */
+#panel { align-self: start; position: sticky; top: 18px; display: grid; gap: 16px; padding: 24px }
+#panel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px }
+#panel li { display: flex; gap: 11px; line-height: 1.35; font-size: 15px; font-weight: 500; overflow-wrap: anywhere }
+#panel li small { display: block; color: var(--soft); font-weight: 400 }
+
+/* --- Chat --- */
+.chats { display: flex; gap: 8px; margin-bottom: 26px }
+.chats select { flex: 1; border-radius: 99px; height: 46px; padding-block: 0 }
+.thread { display: grid; gap: 26px; padding-bottom: 28px }
+.asked { justify-self: end; max-width: min(80%, 60ch); background: var(--c); color: var(--dark); padding: 12px 19px; border-radius: 24px 24px 6px 24px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere }
+.reply { max-width: 72ch; width: 100% }
+.origin { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 14px; font-size: 14px }
+.hl { background: var(--mark); color: var(--dark); padding: 4px 12px; border-radius: 99px; font-weight: 600; overflow-wrap: anywhere }
+.meta { margin-top: 14px }
+.composer { position: sticky; bottom: 0; margin-top: auto; padding: 14px 0; margin-bottom: -14px; background: linear-gradient(transparent, var(--paper) 26px) }
+.composer > div { border: 2px solid var(--ink); border-radius: 26px; background: var(--paper); padding: 7px }
+.composer > div:focus-within { outline: 3px solid var(--c); outline-offset: 0 }
+.composer textarea { border: 0; background: none; outline: 0; padding: 10px 14px 4px; height: 56px }
+.composer .foot { display: flex; justify-content: space-between; gap: 8px }
+.composer select { border: 0; background: none; width: auto; max-width: 100%; height: 46px; font-size: 15px; color: var(--soft); padding: 0 10px }
+.starter { padding: 14px 0 32px; display: grid; gap: 12px }
+.starter h2 { font-size: 32px; font-weight: 800 }
+.try { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 10px }
+.try button { justify-content: space-between; text-align: left; padding: 20px; border-radius: 22px }
+
+/* --- Rendered Markdown --- */
+.md { overflow-wrap: break-word; font-size: 17px }
+.md > * + * { margin-top: 13px }
+.md h2, .md h3 { font-size: 21px; font-weight: 700; margin-top: 28px }
+.md > :first-child { margin-top: 0 }
+.md ul, .md ol { padding-left: 24px; margin-bottom: 0 }
+.md li + li { margin-top: 5px }
+.md blockquote { margin: 13px 0 0; padding: 12px 18px; background: var(--tint); border-radius: 18px }
+.md pre, .md .math-block { overflow-x: auto; overflow-y: hidden; padding: 5px 0 }
+.md table { border-collapse: collapse; width: 100%; font-size: 16px }
+.md th, .md td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top }
+.md thead th { border-bottom: 2px solid var(--ink) }
+.md .katex-display { margin: 0; text-align: left }
+.md .katex-display > .katex { text-align: left }
+.grounded strong { background: var(--mark); color: var(--dark); padding: 1px 6px; border-radius: 7px; -webkit-box-decoration-break: clone; box-decoration-break: clone }
+
+/* --- Practice and recap --- */
+.request { display: flex; flex-wrap: wrap; gap: 14px; align-items: end }
+.request label { flex: 1 1 190px }
+.request .topic { flex-basis: 100% }
+.request .topic input { height: 60px; font-size: 19px; border-radius: 20px }
+.request .short { flex: 0 1 100px }
+.request button { height: 50px }
+.output { margin-top: 30px }
+.problems { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px }
+.problems > li { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 0 18px; border-radius: 26px; background: var(--tint); padding: 20px 22px 12px }
+.problems .no { width: 46px; height: 46px; border-radius: 50%; background: var(--c); color: var(--dark); font: 800 22px/1 Gabarito, sans-serif; display: grid; place-items: center }
+.problems .question { padding-top: 9px }
+summary { cursor: pointer; min-height: 46px; display: flex; align-items: center; color: var(--link); font-weight: 700; margin-top: 4px }
+details[open] .shut, details:not([open]) .open { display: none }
+details .md { background: var(--paper); border-radius: 18px; padding: 16px 18px; margin-bottom: 10px }
+.sheet { border: 3px solid var(--c); border-radius: 28px; padding: clamp(20px, 3.4vw, 40px) }
+.sheet .titlebar { align-items: start; margin-bottom: 18px }
+.sheet .titlebar h2 { font-size: 34px; font-weight: 800; line-height: 1.05; overflow-wrap: anywhere }
+
+/* --- Materials --- */
+.drop { border: 2.5px dashed var(--edge); border-radius: 28px; padding: 26px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px 18px; align-items: center }
+.drop > .icon { width: 60px; height: 60px; padding: 15px; border-radius: 50%; background: var(--c); color: var(--dark) }
+.drop .request { grid-column: 1 / -1 }
+.drop.over { border-color: var(--link); background: var(--tint) }
+.files { margin-top: 34px }
+.file { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; padding: 10px 0 }
+.file > .icon { width: 46px; height: 46px; padding: 12px; border-radius: 15px; background: var(--tint) }
+.file.hint > .icon { background: var(--mark); color: var(--dark) }
+.file strong { overflow-wrap: anywhere; font-weight: 600 }
+.file small { display: block; color: var(--soft); font-weight: 400 }
+.file .full { grid-column: 2 / -1 }
+progress { width: 100%; height: 10px; accent-color: var(--link) }
+
+/* --- Credits --- */
+.packs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px }
+.pack { border-radius: 30px; padding: 26px; display: grid; gap: 4px; background: var(--c); color: var(--dark); --link: var(--dark) }
+.pack b { font-size: 50px; font-weight: 800; line-height: 1; letter-spacing: -.02em }
+.pack button.primary { margin-top: 26px; background: var(--dark); color: #fff }
+.ledger .file { grid-template-columns: minmax(0, 1fr) auto }
+
+.error { background: light-dark(#ffe3e9, #4c1b2a); padding: 14px 20px; border-radius: 22px; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between }
+.first { background: #a99bff; color: var(--dark); padding: clamp(26px, 5vw, 64px); min-height: 70vh; display: flex; flex-direction: column; justify-content: center; align-items: flex-start }
+.first h1 { font-size: clamp(40px, 6.4vw, 80px); max-width: 11ch }
+.first ol { padding-left: 24px; margin: 28px 0 32px; font-size: 19px; font-weight: 500; display: grid; gap: 8px }
+.first button.primary { background: var(--dark); color: #fff }
+
+dialog { width: min(450px, calc(100vw - 32px)); border: 0; border-radius: 30px; padding: 28px; background: var(--paper); color: var(--ink) }
+dialog::backdrop { background: #0f0e14b3 }
+dialog form, dialog .stack { display: grid; gap: 18px }
+.row { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap }
+#toast { position: fixed; bottom: 24px; left: 50%; translate: -50% 0; background: var(--mark); color: var(--dark); padding: 13px 24px; border-radius: 99px; z-index: 9; max-width: calc(100vw - 32px); font-weight: 700 }
+#toast:empty { display: none }
+
+@media (max-width: 1180px) {
+  .cols { grid-template-columns: minmax(0, 1fr) }
+  #panel { display: none }
+}
+@media (max-width: 1080px) { .top { grid-template-columns: minmax(0, 1fr) } }
+@media (max-width: 800px) {
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr }
+  #bar { display: flex; align-items: center; gap: 4px; padding: 8px 10px 0 }
+  #bar .brand { padding: 0; font-size: 20px; flex: 1; gap: 8px }
+  #bar .brand svg { width: 30px; height: 30px }
+  #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); padding-right: 14px; z-index: 6; visibility: hidden; translate: -100% 0; transition: translate .2s, visibility .2s }
+  .menu #rail { visibility: visible; translate: 0 0 }
+  .menu #shade { display: block; position: fixed; inset: 0; background: #0f0e14b3; z-index: 5 }
+  main { gap: 10px; padding: 10px }
+  .card, .band, .tile, .pack { border-radius: 26px }
+  .hero { min-height: 0; gap: 14px }
+  .badge { width: 132px }
+  .calendar .day, .calendar button { height: 44px; border-radius: 13px }
+  .badge span { font-size: 62px }
+  .badge small { font-size: 15px; margin-top: 9px }
+  .band { padding: 20px 14px 14px 18px }
+  .when { padding: 8px 14px }
+  .when small { display: none }
+  .tabs { margin-top: 20px; gap: 4px }
+  .tabs > div { gap: 4px }
+  .tabs button { padding-inline: 13px }
+  .top, .tiles, .packs { gap: 10px }
+  .packs { grid-template-columns: minmax(0, 1fr) }
+  .tile { min-height: 124px }
+  .problems > li { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 18px 18px 8px }
+  .problems .no { width: 38px; height: 38px; font-size: 19px }
+  .problems .question { padding: 0 }
+  .drop { padding: 18px }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
