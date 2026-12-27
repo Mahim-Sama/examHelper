@@ -21,7 +21,10 @@ PINECONE_API_KEY  = os.getenv("PINECONE_API_KEY")
 # Pinecone settings
 PINECONE_INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "exam-rag")
 PINECONE_CLOUD      = "aws"
-PINECONE_REGION     = "us-east-1"
+# Singapore: the closest region to Australia. Needs a paid Pinecone plan (the free
+# one only has us-east-1). Only used when the index is created; an existing index
+# can't be moved.
+PINECONE_REGION     = "ap-southeast-1"
 
 # Cohere settings
 # embed-english-v3.0 produces 1024-dimensional vectors - the dimension

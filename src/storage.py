@@ -291,11 +291,18 @@ def release_hold(reference: str) -> None:
         _release(conn, reference)
 
 
-def settle_hold(reference: str, used: int, input_tokens: int, output_tokens: int) -> int:
-    """The request worked: give the hold back and charge the real cost. Returns the balance."""
+def settle_hold(reference: str, used: int, input_tokens: int, output_tokens: int,
+                turn: dict | None = None) -> int:
+    """
+    The request worked: give the hold back and charge the real cost. Returns the balance.
+    turn: the chat reply to save (arguments of _finish_turn). It is saved in the
+    same transaction, so a crash can't leave a student charged for a lost reply.
+    """
     with _db() as conn:
         hold = _release(conn, reference)
         _change_balance(conn, hold["user_id"], "charge", -used, reference, hold["model"], input_tokens, output_tokens)
+        if turn:
+            _finish_turn(conn, **turn)
         return conn.execute("SELECT balance FROM users WHERE id = ?", (hold["user_id"],)).fetchone()[0]
 
 
@@ -487,21 +494,26 @@ def begin_turn(chat_id: str, client_message_id: str, content: str) -> dict | Non
     return find_turn(chat_id, client_message_id) if started else None
 
 
-def finish_turn(turn_id: str, kind: str, answer: str, model: str | None = None,
-                sources: list[dict] | None = None, credits_used: int = 0) -> dict:
-    """Save the reply. The first message also becomes the title of an untitled chat."""
+def _finish_turn(conn, turn_id: str, kind: str, answer: str, model: str | None = None,
+                 sources: list[dict] | None = None, credits_used: int = 0) -> dict:
     kept = [{"source": c["source"], "page": c["page"], "material_id": c.get("material_id")} for c in sources or []]
-    with _db() as conn:
-        conn.execute(
-            """UPDATE chat_turns SET status = 'done', kind = ?, answer = ?, model = ?, sources = ?, credits_used = ?
-               WHERE id = ?""",
-            (kind, answer, model, json.dumps(kept), credits_used, turn_id),
-        )
-        turn = dict(conn.execute("SELECT * FROM chat_turns WHERE id = ?", (turn_id,)).fetchone())
-        title = " ".join(turn["content"].split())[:60]
-        conn.execute("UPDATE chats SET updated_at = ?, title = COALESCE(title, ?) WHERE id = ?",
-                     (_now(), title, turn["chat_id"]))
+    conn.execute(
+        """UPDATE chat_turns SET status = 'done', kind = ?, answer = ?, model = ?, sources = ?, credits_used = ?
+           WHERE id = ?""",
+        (kind, answer, model, json.dumps(kept), credits_used, turn_id),
+    )
+    turn = dict(conn.execute("SELECT * FROM chat_turns WHERE id = ?", (turn_id,)).fetchone())
+    # The first message also becomes the title of an untitled chat.
+    title = " ".join(turn["content"].split())[:60]
+    conn.execute("UPDATE chats SET updated_at = ?, title = COALESCE(title, ?) WHERE id = ?",
+                 (_now(), title, turn["chat_id"]))
     return turn
+
+
+def finish_turn(turn_id: str, kind: str, answer: str) -> dict:
+    """Save a free reply. Paid replies are saved by settle_hold, together with the charge."""
+    with _db() as conn:
+        return _finish_turn(conn, turn_id, kind, answer)
 
 
 def fail_turn(turn_id: str) -> None:
