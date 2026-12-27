@@ -3,7 +3,7 @@
 One chatbot message, start to finish.
 
   start()   check limits and record the message
-  answer()  gatekeeper -> credit check -> search notes -> model -> save
+  answer()  gatekeeper -> credit check -> search notes -> model -> charge and save
 
 start() is quick and its errors are normal HTTP errors. answer() is the slow
 part: the plain endpoint waits for it, the streaming one runs it in a thread.
@@ -70,9 +70,9 @@ def _answer(user, chat, turn, model_id, on_text) -> dict:
     credits.require_some_credit(user["id"])
     answered = [t for t in earlier if t["kind"] == "answer"]
     chunks   = _find_notes(chat, turn["content"], answered)
-    reply    = credits.run_paid(user["id"], model_id, _messages(turn["content"], answered, chunks), MAX_TOKENS, on_text)
-    return storage.finish_turn(turn["id"], kind="answer", answer=reply.text, model=model_id, sources=chunks,
-                               credits_used=reply.credits_used)
+    credits.run_paid(user["id"], model_id, _messages(turn["content"], answered, chunks), MAX_TOKENS, on_text,
+                     turn={"turn_id": turn["id"], "kind": "answer", "model": model_id, "sources": chunks})
+    return storage.find_turn(chat["id"], turn["client_message_id"])
 
 
 def _find_notes(chat: dict, question: str, answered: list[dict]) -> list[dict]:

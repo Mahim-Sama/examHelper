@@ -5,8 +5,8 @@ Charging students for AI replies.
 Every paid call goes through run_paid():
   1. HOLD    take the most this request could cost out of the balance
   2. CALL    ask the model
-  3. SETTLE  give the hold back and charge what it really cost
-If the call fails, the whole hold is given back.
+  3. SETTLE  give the hold back, charge what it really cost, save the chat reply
+If the call or the saving fails, the whole hold is given back.
 
 Holding first means a student can't start ten requests at once with credit for
 only one. Money is worked out with Decimal because ordinary floats have
@@ -52,8 +52,12 @@ def require_some_credit(user_id: str) -> None:
 
 
 def run_paid(user_id: str, model_id: str, messages: list[dict], max_tokens: int,
-             on_text: Callable[[str], None] | None = None) -> PaidReply:
-    """Call a model and charge the student for it."""
+             on_text: Callable[[str], None] | None = None, turn: dict | None = None) -> PaidReply:
+    """
+    Call a model and charge the student for it.
+    turn: for the chatbot, {turn_id, kind, model, sources} of the message being
+    answered. The reply is then saved together with the charge: both or neither.
+    """
     most = to_credits(cost_of(model_id, estimate_tokens(messages), max_tokens))
     ref  = storage.new_id("req")
     if not storage.hold_credits(user_id, ref, most, model_id):
@@ -61,14 +65,15 @@ def run_paid(user_id: str, model_id: str, messages: list[dict], max_tokens: int,
 
     try:
         result = chat(messages, model_id, max_tokens, on_text)
+        used = to_credits(result.cost)
+        if used > most:
+            # Never take more than was held; we absorb the difference.
+            log.warning("Request %s (%s) cost %s credits but only %s were held", ref, model_id, used, most)
+            used = most
+        if turn:
+            turn = {**turn, "answer": result.text, "credits_used": used}
+        balance = storage.settle_hold(ref, used, result.input_tokens, result.output_tokens, turn)
     except BaseException:
         storage.release_hold(ref)
         raise
-
-    used = to_credits(result.cost)
-    if used > most:
-        # Never take more than was held; we absorb the difference.
-        log.warning("Request %s (%s) cost %s credits but only %s were held", ref, model_id, used, most)
-        used = most
-    balance = storage.settle_hold(ref, used, result.input_tokens, result.output_tokens)
     return PaidReply(text=result.text, credits_used=used, balance=balance)

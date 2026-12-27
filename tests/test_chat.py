@@ -196,6 +196,23 @@ def test_failed_message_costs_nothing_and_can_be_retried(client, monkeypatch):
     assert send(client, chat).json()["reply"]["kind"] == "answer"
 
 
+def test_reply_and_charge_are_saved_together(client, model, monkeypatch):
+    chat = new_chat(client)
+    def crash(*args, **kwargs):
+        raise RuntimeError("crash while saving the reply")
+    with monkeypatch.context() as broken:
+        broken.setattr(storage, "_finish_turn", crash)
+        with pytest.raises(RuntimeError, match="crash while saving"):
+            send(client, chat)
+    assert balance(client) == 1000   # no saved reply, so no charge
+
+    body = send(client, chat).json()   # the same clientMessageId works again
+    assert body["reply"]["kind"] == "answer"
+    assert balance(client) == 1000 - body["reply"]["creditsUsed"]
+    with storage._db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM credit_ledger WHERE kind = 'charge'").fetchone()[0] == 1
+
+
 def test_one_message_at_a_time_per_chat(client, monkeypatch):
     working, release = threading.Event(), threading.Event()
     def slow(*a):

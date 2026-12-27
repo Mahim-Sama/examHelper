@@ -56,7 +56,16 @@ Accounts, academic chatbot and prepaid credits. Runs on fake services until real
 - [ ] With a real OpenRouter key: run `scripts/check_academic_filter.py`, try every model once, tune `CHAT_MIN_RELEVANCE`.
 - [x] Stage 5: Stripe credit packs; credit added only by verified webhook; refunds and disputes take credits back. (`src/services/payments.py`, done 2026-12-24)
 - [ ] Decide real pack prices (`CREDIT_PACKS` in `config.py` holds placeholders) and test with a Stripe test-mode account.
-- [ ] Stage 6: before launch: Postgres, production keys, pinned versions, provider terms, tax, GDPR (deletion, export, EU data region), refunds.
+- [ ] Stage 6: before launch: Postgres, production keys, pinned versions, provider terms, tax, GDPR (deletion, export, data stored outside the EU/UK), refunds.
+- [x] Chat reply and its charge are saved in one transaction, so a crash can't charge a student for a lost reply. (`settle_hold` in `src/storage.py`, 2026-12-26)
+- [ ] After launch, only when a second server copy is needed: **run more than one copy safely.** Today startup (`init_db`) cancels all unfinished work, including another copy's. Until this is done: one copy only, no `--workers 2`, and the host must stop the old version before starting the new one.
+  1. Shared Postgres and shared file storage first (Stage 6).
+  2. Label each upload, chat reply and credit hold with its owner copy **and attempt** (a retried chat message reuses the same row, so a slow old attempt could overwrite the new one).
+  3. Heartbeat: the owner updates a "still alive" time every few seconds.
+  4. Cleanup cancels only work whose heartbeat stopped a while ago (e.g. 2 minutes), and runs regularly, not only at startup.
+  5. Only the first of "finished" and "cancelled" succeeds. Credit holds already work this way (UNIQUE ledger rule); chat replies and uploads don't yet.
+  6. Test with two copies: restart one while the other uploads (upload carries on); kill the working one (job fails after the timeout, credits come back).
+  7. If uploads get heavy: a job queue with separate workers. Chat replies still need steps 2 to 5.
 - [ ] Stage 7: iOS/Android after the web launch; check in-app purchase rules.
 
 ### Phase 0: Setup that works on any OS
@@ -262,4 +271,5 @@ Return **structured JSON** (lists of problems, sources) rather than one big text
 - 2026-12-24: **Paid service:** students buy prepaid credits from us and choose a model; we hold one OpenRouter key. Markets: Australia, UK, USA, EU. Stripe for payments, Supabase Auth for login, web app before mobile. Chat is academic only and works without uploads. English only at launch (the Cohere models are English-only).
 - 2026-12-24: Shared `APP_API_KEY` removed; every request except health needs a user token.
 - 2026-12-24: The API reaches all models through OpenRouter; `LLM_PROVIDER` now only affects the CLI. 1 credit = US$0.001 retail, charge = real cost x `CREDIT_MARKUP` (1.5 is a placeholder), rounded up.
+- 2026-12-26: **Data region: Australia for now** (Supabase Sydney, `ap-southeast-2`). Still changeable until the production Supabase project is created; the region is fixed after that. Pinecone has no Australian region, so its index goes in **Singapore** (`PINECONE_REGION = ap-southeast-1`). That needs a paid Pinecone plan (free is `us-east-1` only), and an existing index can't be moved.
 - Pending: frontend stack (after discussion with frontend developer).
