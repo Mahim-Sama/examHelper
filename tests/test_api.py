@@ -47,6 +47,8 @@ def fake(monkeypatch, tmp_path):
                         lambda prefix, namespace="": calls["delete_prefix"].append((prefix, namespace)))
     monkeypatch.setattr(config, "CREDIT_MARKUP", Decimal("1.5"))
     monkeypatch.setattr("src.services.credits.chat", fake_chat)
+    # The filter and the topic list use a small model of our own: never call it for real.
+    monkeypatch.setattr("src.services.academic.chat", lambda *a, **k: LLMResult("academic", 1, 1, Decimal(0)))
     return calls
 
 

@@ -93,6 +93,7 @@ LLM_TIMEOUT          = float(os.getenv("LLM_TIMEOUT", "120"))   # seconds per re
 # Prices are US dollars per million tokens, checked 2026-12-24 on
 # https://openrouter.ai/api/v1/models. Requests refuse to run at a higher price,
 # so update these when OpenRouter's prices rise.
+# "min_age" hides a model from younger students and refuses their requests for it.
 MODELS = {
     "claude-mini": {"name": "Claude Haiku 5.5",  "slug": "anthropic/claude-haiku-5.5",
                     "input": Decimal("0.10"),  "output": Decimal("0.50")},
@@ -101,7 +102,8 @@ MODELS = {
     "chatgpt":     {"name": "GPT-6.2 Sol",       "slug": "openai/gpt-6.2-sol",
                     "input": Decimal("2.00"),  "output": Decimal("10.00")},
     "gemini":      {"name": "Gemini 4 Hydrogen", "slug": "google/gemini-4-hydrogen",
-                    "input": Decimal("1.50"),  "output": Decimal("7.50")},
+                    "input": Decimal("1.50"),  "output": Decimal("7.50"),
+                    "min_age": 18},   # Google's terms: no under-18s
     "qwen":        {"name": "Qwen4 Max",         "slug": "qwen/qwen4-max",
                     "input": Decimal("1.425"), "output": Decimal("4.275")},
     "kimi":        {"name": "Kimi K3.1 Pro",     "slug": "moonshotai/kimi-k3.1-pro",
@@ -109,7 +111,8 @@ MODELS = {
     "glm":         {"name": "GLM 5.4",           "slug": "z-ai/glm-5.4",
                     "input": Decimal("1.40"),  "output": Decimal("4.40")},
 }
-DEFAULT_MODEL      = "claude-mini"   # used when the app doesn't send a model
+DEFAULT_MODEL      = "claude-mini"   # used when the app doesn't send a model; must have no min_age
+MIN_STUDENT_AGE    = 14              # the app is for students from 14 to PhD
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 
 # --- Credits ------------------------------------------------------------------

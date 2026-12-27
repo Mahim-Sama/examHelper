@@ -1,6 +1,7 @@
 # scripts/check_academic_filter.py
 """
-Measure the academic filter with the real model. Costs well under one US cent.
+Measure the academic filter and the course filter with the real model. Costs
+well under one US cent.
 
     python scripts/check_academic_filter.py
 
@@ -35,4 +36,21 @@ print(f"Real questions blocked:   {sum(e == 'academic' and g == 'not_academic' f
 print(f"Off-topic let through:    {sum(e == 'not_academic' and g == 'academic' for e, g, _ in wrong)}")
 print(f"Support messages missed:  {missed}")
 print("\nIf the log above says the gatekeeper failed, those cases were not really tested.")
-sys.exit(1 if missed or right < 0.95 * len(cases) else 0)
+
+# Inside a course: not_academic and off_course both decline, so either is right.
+data = json.loads((ROOT / "tests" / "course_cases.json").read_text(encoding="utf-8"))
+with ThreadPoolExecutor(5) as pool:
+    labels = list(pool.map(lambda c: classify(c["message"], [], data["course"]), data["cases"]))
+labels = ["declined" if label in ("not_academic", "off_course") else label for label in labels]
+
+print(f"\nInside a {data['course']['name']} course:")
+course_right = 0
+for case, got in zip(data["cases"], labels):
+    course_right += got == case["expected"]
+    if got != case["expected"]:
+        print(f"expected {case['expected']:14} got {got:14} {case['message']}")
+        missed += case["expected"] == "needs_support"
+print(f"{course_right}/{len(data['cases'])} right")
+
+ok = not missed and right >= 0.95 * len(cases) and course_right >= 0.9 * len(data["cases"])
+sys.exit(0 if ok else 1)

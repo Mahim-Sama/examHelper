@@ -95,12 +95,24 @@ Open **http://localhost:8000/docs** for interactive documentation of every endpo
 
 **Models and credits**
 
-- `GET /v1/models` lists the models a student can pick. Send its `id` as `model` in `ask`, `problems` or `recap`, or leave it out for the default.
+- `GET /v1/models` lists the models this student can pick (Gemini is 18+, see **Age** below). Send its `id` as `model` in `ask`, `problems` or `recap`, or leave it out for the default.
 - Each reply returns `creditsUsed` and `balance`; `GET /v1/me` also shows the balance. 1 credit = US$0.001.
 - The most a request could cost is held first, then the real cost is charged and the rest returned. A failed request costs nothing. So `402 INSUFFICIENT_CREDITS` can appear while some credit is left: `details` has `balance` and `required`.
 - The API calls every model through OpenRouter (`OPENROUTER_API_KEY`). `LLM_PROVIDER` only affects the command line. Models and prices are in `MODELS` in `config.py`.
-- In test mode, users start with 1000 credits; log in as `dev-broke` to see the "no credits" screen.
+- In test mode, users start with 1000 credits; log in as `dev-broke` to see the "no credits" screen. Test users are adults, except `dev-teen` (16) and `dev-new` (no birth date yet; `dev-new2`, `dev-new3` and so on also work).
 - Uploads are free, up to `MAX_UPLOADS_PER_DAY` (then `429 UPLOAD_LIMIT_REACHED`).
+
+**Age**
+
+- **A birth date is required before anything else works.** After login call `GET /v1/me`; if `birthDate` is null, show a birth date screen. Every other request gives `403 BIRTH_DATE_REQUIRED` until it is saved.
+- Send it once: `PATCH /v1/me` with `{"birthDate": "2008-05-31"}`. Under 14 gives `403 TOO_YOUNG`. It can't be changed afterwards (`409 BIRTH_DATE_ALREADY_SET`).
+- Gemini is hidden, and refused with `403 MODEL_AGE_RESTRICTED`, for anyone under 18. Set limits with `min_age` in `MODELS`.
+
+**Staying on the course**
+
+- Inside a course, requests must be about the course or reasonably connected to it. A small model checks this using the course name and a topic list made from each upload.
+- `ask`, `problems` and `recap` return `kind`. If it isn't `answer`, the text is a free message to show instead of a result. They share the chatbot's limits per minute and day, counted separately.
+- For another subject, use a general chat (no `courseId`).
 
 **Chatbot**
 
@@ -108,10 +120,10 @@ Open **http://localhost:8000/docs** for interactive documentation of every endpo
 2. `POST /v1/chats/{id}/messages` with `{"content", "model", "clientMessageId"}`. Make a new random `clientMessageId` for each message, and reuse it only to retry that message: a retry is never charged twice.
 3. For a typing effect use `POST /v1/chats/{id}/messages/stream` with the same body. It sends `delta` events, then `done` or `error`. Read it with `fetch`; the browser's `EventSource` can't send a POST or a login header.
 
-- `reply.kind` is `answer`, `redirect` (not academic) or `support` (the student may need help). Redirect and support replies are free.
+- `reply.kind` is `answer`, `redirect` (not academic), `off_course` (academic, but unrelated to the chat's course) or `support` (the student may need help). All except `answer` are free.
 - `reply.grounded` is false when the answer is general knowledge rather than the student's material. Show that to the student.
 - Limits: `CHAT_PER_MINUTE` and `CHAT_PER_DAY` (then `429 RATE_LIMITED`). A chat answers one message at a time (`409 CHAT_BUSY`).
-- In test mode, a message containing "movie" shows a redirect and "hopeless" shows the support reply.
+- In test mode, a message containing "movie" shows a redirect, "hopeless" shows the support reply, and "French Revolution" inside a course shows the off-course reply.
 
 With a real key, measure the academic filter before launch and after changing its prompt or model: `python scripts/check_academic_filter.py`.
 

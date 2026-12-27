@@ -27,6 +27,7 @@ router = APIRouter(
 )
 
 SEND_ERRORS = {**NOT_FOUND, 402: {"model": ErrorResponse, "description": "Not enough credits"},
+               403: {"model": ErrorResponse, "description": "This model has a minimum age"},
                409: {"model": ErrorResponse, "description": "The chat is still answering"},
                429: {"model": ErrorResponse, "description": "Too many messages"},
                502: {"model": ErrorResponse, "description": "Search or AI provider failed"}}
@@ -97,12 +98,13 @@ def send_message(chat_id: str, body: ChatMessageCreate, user: dict = Depends(cur
     """
     Send a message and wait for the whole reply.
 
-    `reply.kind` is `answer`, `redirect` (not an academic question) or `support`
-    (the student may need help); the last two are free. Label answers with
+    `reply.kind` is `answer`, `redirect` (not an academic question), `off_course`
+    (academic, but unrelated to this chat's course) or `support` (the student may
+    need help); all except `answer` are free. Label answers with
     `grounded: false` as general knowledge, not from the student's material.
     """
     chat     = _get_chat_or_404(chat_id, user)
-    model_id = pick_model(body.model)
+    model_id = pick_model(body.model, user)
     turn     = chat_service.start(user, chat, body.content, body.client_message_id)
     if turn["status"] != "done":
         turn = chat_service.answer(user, chat, turn, model_id)
@@ -125,7 +127,7 @@ def stream_message(chat_id: str, body: ChatMessageCreate, user: dict = Depends(c
     same `clientMessageId` again, or reload the messages.
     """
     chat     = _get_chat_or_404(chat_id, user)
-    model_id = pick_model(body.model)
+    model_id = pick_model(body.model, user)
     turn     = chat_service.start(user, chat, body.content, body.client_message_id)
     events: queue.Queue = queue.Queue()
 

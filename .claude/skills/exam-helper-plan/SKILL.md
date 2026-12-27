@@ -58,6 +58,13 @@ Accounts, academic chatbot and prepaid credits. Runs on fake services until real
 - [ ] Decide real pack prices (`CREDIT_PACKS` in `config.py` holds placeholders) and test with a Stripe test-mode account.
 - [ ] Stage 6: before launch: Postgres, production keys, pinned versions, provider terms, tax, GDPR (deletion, export, data stored outside the EU/UK), refunds.
 - [x] Chat reply and its charge are saved in one transaction, so a crash can't charge a student for a lost reply. (`settle_hold` in `src/storage.py`, 2026-12-26)
+- [x] Course filter: requests inside a course must be connected to it, in chat, `ask`, `problems` and `recap`. (`src/services/academic.py`, done 2026-12-28; accuracy not measured yet, needs a real key)
+- [x] Birth date (`PATCH /v1/me`) and 18+ limit on Gemini. (`src/services/accounts.py`, done 2026-12-28)
+- [ ] Before launch: get Google's written answer on offering Gemini in an app that under-18s use. Its terms cover the whole app, not only the user. If the answer is no, remove `gemini` from `MODELS`.
+- [x] Birth date required before anything except `/v1/me` works. (`current_user` in `src/api/security.py`, done 2026-12-28)
+- [ ] Before launch: delete the account of anyone refused for being under 14 (their email stays in our database and Supabase today), and stop them simply trying another date.
+- [ ] Before launch: handle parental consent for 14 and 15-year-olds in EU countries that need it.
+- [ ] Links as sources: fetching web pages needs its own security checks.
 - [ ] After launch, only when a second server copy is needed: **run more than one copy safely.** Today startup (`init_db`) cancels all unfinished work, including another copy's. Until this is done: one copy only, no `--workers 2`, and the host must stop the old version before starting the new one.
   1. Shared Postgres and shared file storage first (Stage 6).
   2. Label each upload, chat reply and credit hold with its owner copy **and attempt** (a retried chat message reuses the same row, so a slow old attempt could overwrite the new one).
@@ -110,7 +117,7 @@ The team is mixed: the backend owner is on Linux, the frontend developer on Wind
 - [ ] Weight past/demo questions and teacher hints in retrieval for `ask`, `problems`, `recap` (today only `status` uses the filter).
 - [ ] `problems`: model questions on the style of the student's past papers when available.
 - [x] Fix bug: `generate_problems` never sends the topic to the LLM. (done 2026-12-20)
-- [ ] Fix prompts: they say "MSc CSE student"; make them level-neutral (or take level from the course).
+- [x] Prompts suit every level from age 14 to PhD, not only MSc CSE. (done 2026-12-28)
 - [ ] `status`: stop hardcoding the query "probability distribution".
 
 ### Phase 4: The core feature: "What do I study?"
@@ -154,6 +161,7 @@ Agreed rules for everyone working on the repo, so mixed Linux/Windows developmen
 - **Secrets:** only in `.env` (never committed). Never in code, commit messages, or frontend env vars (those are visible to users). New variables go into `.env.example` too.
 - **Setup:** every setup step must work on Linux and Windows, or through Docker. Docker is the recommended path.
 - **Commits:** the project owner commits; Claude suggests commit messages but never commits.
+- **Frontend:** the frontend designer owns it, including `demo/`. Claude changes the frontend only when the project owner agrees, never on the designer's `frontend-demo` branch, and otherwise writes down what the frontend needs.
 
 ---
 
@@ -272,4 +280,6 @@ Return **structured JSON** (lists of problems, sources) rather than one big text
 - 2026-12-24: Shared `APP_API_KEY` removed; every request except health needs a user token.
 - 2026-12-24: The API reaches all models through OpenRouter; `LLM_PROVIDER` now only affects the CLI. 1 credit = US$0.001 retail, charge = real cost x `CREDIT_MARKUP` (1.5 is a placeholder), rounded up.
 - 2026-12-26: **Data region: Australia for now** (Supabase Sydney, `ap-southeast-2`). Still changeable until the production Supabase project is created; the region is fixed after that. Pinecone has no Australian region, so its index goes in **Singapore** (`PINECONE_REGION = ap-southeast-1`). That needs a paid Pinecone plan (free is `us-east-1` only), and an existing index can't be moved.
+- 2026-12-28: **Students from age 14 to PhD.** Gemini only for students aged 18 or over; a birth date is required before using the app.
+- 2026-12-28: Inside a course, questions must be connected to that course; general chats accept any academic subject. Unclear cases are allowed.
 - Pending: frontend stack (after discussion with frontend developer).

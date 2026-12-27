@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS users (
     id          TEXT PRIMARY KEY,        -- the user's ID in Supabase Auth
     email       TEXT,
     balance     INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),   -- credits
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    birth_date  TEXT                     -- typed by the student; empty until they give it
 );
 
 -- Every change to a balance, forever. Rows are only ever added, never edited,
@@ -75,7 +76,8 @@ CREATE TABLE IF NOT EXISTS materials (
     page_count   INTEGER,
     chunk_count  INTEGER,
     error        TEXT,
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    topics       TEXT                    -- short list made by a model, for the course filter
 );
 CREATE INDEX IF NOT EXISTS idx_materials_course ON materials(course_id);
 
@@ -183,6 +185,10 @@ def init_db() -> None:
                 "Move or delete that file, then start again."
             )
         conn.executescript(SCHEMA)
+        # Columns added later. CREATE TABLE IF NOT EXISTS doesn't change an existing table.
+        for table, column in (("users", "birth_date"), ("materials", "topics")):
+            if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
         msg = "The server restarted while this was processing. Please upload the file again."
         conn.execute(
             "UPDATE jobs SET status='failed', error=?, updated_at=? WHERE status IN ('queued','running')",
@@ -236,6 +242,13 @@ def get_or_create_user(user_id: str, email: str | None, signup_credits: int = 0)
         else:
             return dict(row)
         return dict(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone())
+
+
+def set_birth_date(user_id: str, birth_date: str) -> bool:
+    """False if one is already saved: it can be given once, not changed to unlock models."""
+    with _db() as conn:
+        return conn.execute("UPDATE users SET birth_date = ? WHERE id = ? AND birth_date IS NULL",
+                            (birth_date, user_id)).rowcount == 1
 
 
 # --- Credits -------------------------------------------------------------------
@@ -391,8 +404,21 @@ def count_materials(course_id: str, status: str | None = None) -> int:
         return conn.execute(sql, params).fetchone()[0]
 
 
+def course_topics(course_id: str) -> str:
+    """The topics of all the course's ready files, without repeats. Empty if none are known."""
+    with _db() as conn:
+        rows = conn.execute("SELECT topics FROM materials WHERE course_id = ? AND status = 'ready' "
+                            "AND topics IS NOT NULL ORDER BY created_at, id", (course_id,)).fetchall()
+    topics = {}
+    for row in rows:
+        for topic in row["topics"].split(","):
+            if topic.strip():
+                topics.setdefault(topic.strip().lower(), topic.strip())
+    return ", ".join(topics.values())[:3000]
+
+
 def update_material(material_id: str, **fields) -> None:
-    _update("materials", {"status", "page_count", "chunk_count", "error"}, material_id, fields)
+    _update("materials", {"status", "page_count", "chunk_count", "error", "topics"}, material_id, fields)
 
 
 def delete_material(material_id: str) -> None:

@@ -12,6 +12,7 @@ from src import storage
 from src.ingestion.loader import load_file
 from src.ingestion.chunker import chunk_documents
 from src.ingestion.embedder import embed_and_store
+from src.services.academic import describe_topics
 
 log = logging.getLogger(__name__)
 
@@ -37,15 +38,16 @@ def run_ingest_job(job_id: str, material_id: str, course_id: str,
         chunks = chunk_documents(docs)
         storage.update_job(job_id, progress=0.05)
 
-        # Loading/chunking is quick; embedding is the slow part (5% -> 100%).
+        # Loading/chunking is quick; embedding is the slow part (5% -> 95%).
         embed_and_store(
             chunks,
             namespace   = course_id,
             id_prefix   = material_id,
-            on_progress = lambda fraction: storage.update_job(job_id, progress=round(0.05 + 0.95 * fraction, 3)),
+            on_progress = lambda fraction: storage.update_job(job_id, progress=round(0.05 + 0.9 * fraction, 3)),
         )
 
-        storage.update_material(material_id, status="ready", page_count=len(docs), chunk_count=len(chunks))
+        storage.update_material(material_id, status="ready", page_count=len(docs), chunk_count=len(chunks),
+                                topics=describe_topics(chunks))
         storage.update_job(job_id, status="succeeded", progress=1.0)
 
     except Exception as e:

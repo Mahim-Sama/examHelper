@@ -11,10 +11,17 @@ token, using Supabase's public keys, and reads the user's ID from it.
 
 With FAKE_SERVICES=true there is no Supabase: "Bearer dev-alice" logs in as a
 test user called dev-alice. Use different names to act as different students.
-Test users start with 1000 credits, except dev-broke, who has none.
+Test users start with 1000 credits, except dev-broke, who has none. They are
+adults, except dev-teen... (16) and dev-new... (no birth date yet, like a real
+new student). The dots can be anything, so dev-new2 is another new student.
+
+Two levels:
+  logged_in_user  a valid login; only for /v1/me
+  current_user    also has a birth date; for everything else
 """
 import logging
 import re
+from datetime import date
 from functools import lru_cache
 import jwt
 from fastapi import Depends
@@ -69,7 +76,16 @@ def _verify_supabase_token(token: str) -> dict:
         raise APIError(401, "UNAUTHORIZED", "Please log in.")
 
 
-def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
+def _test_user(name: str) -> dict:
+    user = storage.get_or_create_user(name, f"{name}@example.com", 0 if name == "dev-broke" else 1000)
+    if user["birth_date"] is None and not name.startswith("dev-new"):
+        year = date.today().year - (16 if name.startswith("dev-teen") else 25)
+        user["birth_date"] = f"{year}-01-01"
+        storage.set_birth_date(name, user["birth_date"])
+    return user
+
+
+def logged_in_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict:
     """The logged-in user's record, created the first time they call the API."""
     if credentials is None:
         raise APIError(401, "UNAUTHORIZED", "Please log in.")
@@ -78,7 +94,14 @@ def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bea
     if config.FAKE_SERVICES:
         if not _DEV_TOKEN.fullmatch(token):
             raise APIError(401, "UNAUTHORIZED", "Test mode: use a token like dev-alice.")
-        return storage.get_or_create_user(token, f"{token}@example.com", 0 if token == "dev-broke" else 1000)
+        return _test_user(token)
 
     claims = _verify_supabase_token(token)
     return storage.get_or_create_user(claims["sub"], claims.get("email") or None, config.SIGNUP_CREDITS)
+
+
+def current_user(user: dict = Depends(logged_in_user)) -> dict:
+    """A logged-in user who may use the app: update_me() only saves allowed birth dates."""
+    if user["birth_date"] is None:
+        raise APIError(403, "BIRTH_DATE_REQUIRED", "Please enter your birth date to start using ExamHelper.")
+    return user

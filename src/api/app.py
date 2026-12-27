@@ -16,7 +16,7 @@ from src import storage
 from .errors import register_error_handlers
 from .chat_routes import router as chat_router
 from .payment_routes import public_router, router as payment_router
-from .routes import router
+from .routes import account_router, router
 from .schemas import Health
 
 API_VERSION = "0.1.0"
@@ -55,7 +55,9 @@ def create_app() -> FastAPI:
             "**Credits:** AI replies cost credits and return `creditsUsed` and `balance`. Too few gives "
             "`402 INSUFFICIENT_CREDITS`. `GET /v1/models` lists the models to choose from.\n\n"
             "**Login:** click *Authorize* and paste a Supabase access token. In test mode "
-            "(`fakeServices` is true in `/v1/health`), type `dev-alice` or any `dev-<name>`."
+            "(`fakeServices` is true in `/v1/health`), type `dev-alice` or any `dev-<name>`.\n\n"
+            "**Birth date:** required before anything except `/v1/me` works (`403 BIRTH_DATE_REQUIRED`). "
+            "Test users already have one, except `dev-new`."
         ),
         lifespan=lifespan,
     )
@@ -78,6 +80,7 @@ def create_app() -> FastAPI:
                       llm_model=config.MODELS[config.DEFAULT_MODEL]["slug"],
                       fake_services=config.FAKE_SERVICES)
 
+    app.include_router(account_router)
     app.include_router(router)
     app.include_router(chat_router)
     app.include_router(payment_router)

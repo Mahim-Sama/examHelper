@@ -12,7 +12,7 @@ python -m http.server 3000 --directory demo
 
 Open **http://localhost:3000**. Use `localhost`, not `127.0.0.1`: the backend only accepts the first.
 
-- **Backend running:** the demo uses the real API on port 8000. Click the student's name to switch test users.
+- **Backend running:** the demo uses the real API on port 8000. Click the student's name to switch test users. `new` shows the birth date screen.
 - **No backend:** the demo uses sample data in the browser, which resets on reload. Add `?sample` to the address to force this.
 
 | File | What it does |

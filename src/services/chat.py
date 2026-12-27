@@ -19,10 +19,10 @@ from src import storage
 from src.api.errors import APIError
 from src.generation.generator import build_context
 from src.generation.llm import estimate_tokens
-from src.generation.prompts import TUTOR_PROMPT
+from src.generation.prompts import TUTOR_COURSE_RULE, TUTOR_PROMPT
 from src.retrieval.retriever import retrieve
 from src.services import credits
-from src.services.academic import ACADEMIC, NEEDS_SUPPORT, REDIRECT_REPLY, SUPPORT_REPLY, classify
+from src.services.academic import ACADEMIC, FREE_REPLIES, classify, course_block
 
 log = logging.getLogger(__name__)
 
@@ -56,21 +56,23 @@ def answer(user: dict, chat: dict, turn: dict, model_id: str,
 
 def _answer(user, chat, turn, model_id, on_text) -> dict:
     earlier = storage.recent_turns(chat["id"], limit=20)   # oldest first
+    course  = storage.get_course(chat["course_id"], user["id"]) if chat["course_id"] else None
+    if course:
+        course["topics"] = storage.course_topics(course["id"])
 
     # Before the credit check on purpose: someone in distress must get the
     # support reply even with an empty balance.
-    label = classify(turn["content"], earlier[-3:])
+    label = classify(turn["content"], earlier[-3:], course)
     if label != ACADEMIC:
-        support = label == NEEDS_SUPPORT
-        text = SUPPORT_REPLY if support else REDIRECT_REPLY
+        kind, text = FREE_REPLIES[label]
         if on_text:
             on_text(text)
-        return storage.finish_turn(turn["id"], kind="support" if support else "redirect", answer=text)
+        return storage.finish_turn(turn["id"], kind=kind, answer=text)
 
     credits.require_some_credit(user["id"])
     answered = [t for t in earlier if t["kind"] == "answer"]
     chunks   = _find_notes(chat, turn["content"], answered)
-    credits.run_paid(user["id"], model_id, _messages(turn["content"], answered, chunks), MAX_TOKENS, on_text,
+    credits.run_paid(user["id"], model_id, _messages(turn["content"], answered, chunks, course), MAX_TOKENS, on_text,
                      turn={"turn_id": turn["id"], "kind": "answer", "model": model_id, "sources": chunks})
     return storage.find_turn(chat["id"], turn["client_message_id"])
 
@@ -93,7 +95,7 @@ def _find_notes(chat: dict, question: str, answered: list[dict]) -> list[dict]:
     return [c for c in chunks if c.get("rerank_score", 0) >= config.CHAT_MIN_RELEVANCE]
 
 
-def _messages(question: str, answered: list[dict], chunks: list[dict]) -> list[dict]:
+def _messages(question: str, answered: list[dict], chunks: list[dict], course: dict | None) -> list[dict]:
     """The conversation as sent to the model: rules, recent turns, then the new message."""
     # The model remembers nothing, so history is resent (and paid for) every
     # time. Keep the newest turns that fit the budget.
@@ -106,4 +108,6 @@ def _messages(question: str, answered: list[dict], chunks: list[dict]) -> list[d
         history = pair + history
 
     notes = f"<course_material>\n{build_context(chunks)}\n</course_material>\n\n" if chunks else ""
-    return [{"role": "system", "content": TUTOR_PROMPT}, *history, {"role": "user", "content": notes + question}]
+    system = TUTOR_PROMPT + (TUTOR_COURSE_RULE if course else "")
+    about  = course_block(course) if course else ""
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": about + notes + question}]

@@ -64,6 +64,11 @@ class User(APIModel):
     email: str | None
     balance: int = Field(description="Credits left. 1 credit = US$0.001.")
     created_at: str
+    birth_date: date | None = Field(default=None, description="Null until given; nothing else works before that.")
+
+
+class UserUpdate(APIModel):
+    birth_date: date = Field(description="Can be given once. Must be at least 14 years ago.")
 
 
 # --- Models ----------------------------------------------------------------------
@@ -156,7 +161,16 @@ class PaidRequest(APIModel):
                               description="A model ID from GET /v1/models. Leave out for the default.")
 
 
+class ReplyKind(str, Enum):
+    answer     = "answer"
+    redirect   = "redirect"     # not an academic question; free
+    off_course = "off_course"   # academic, but unrelated to this course; free
+    support    = "support"      # the student may need help; free
+
+
 class PaidResponse(APIModel):
+    kind: ReplyKind = Field(default=ReplyKind.answer,
+                            description="Anything but `answer` is a free message to show instead of a result.")
     credits_used: int
     balance: int = Field(description="Credits left after this request.")
 
@@ -218,12 +232,6 @@ class ChatMessageCreate(APIModel):
         if not value.strip():
             raise ValueError("must not be blank")
         return value.strip()
-
-
-class ReplyKind(str, Enum):
-    answer   = "answer"
-    redirect = "redirect"   # not an academic question; free
-    support  = "support"    # the student may need help; free
 
 
 class ChatReply(APIModel):

@@ -515,12 +515,22 @@
     <div class="row"><button type="button" data-act="close">Cancel</button><button class="primary">Add course</button></div></form>`);
 
   const accountDialog = () => openDialog(`<form id="account-form"><h2 id="dialog-title">Switch test student</h2>
-    <p>Test mode has no passwords. Each name is a separate student; "broke" has no credits.</p>
+    <p>Test mode has no passwords. Each name is a separate student: "broke" has no credits, "teen" is 16, and "new" hasn't given a birth date yet.</p>
     <label>Name<input id="account-name" required pattern="[a-z0-9_\\-]{1,40}" title="Lowercase letters, numbers, - and _" value="${esc(token.replace(/^dev-/, ""))}"></label>
     <div class="row"><button type="button" data-act="close">Cancel</button><button class="primary">Switch</button></div></form>`);
 
   const confirmDialog = (title, text, action, id) => openDialog(`<div class="stack"><h2 id="dialog-title">${esc(title)}</h2><p>${esc(text)}</p>
     <div class="row"><button data-act="close">Keep it</button><button class="danger" data-act="${action}" data-id="${esc(id)}">Delete</button></div></div>`);
+
+  // Shown instead of the app until the student has a birth date. The backend refuses everything else before that.
+  function birthDateView() {
+    const today = new Date().toISOString().slice(0, 10);
+    return `<form class="card" id="birth-form"><h1>When were you born?</h1>
+      <p>ExamHelper is for students aged 14 or over. You can only enter this once, so check it before you continue.</p>
+      <label>Birth date<input id="birth-date" type="date" required min="1900-01-01" max="${today}" autocomplete="bday"></label>
+      <div id="birth-error" role="alert"></div>
+      <div class="row">${live ? `<button type="button" data-act="account">Switch test student</button>` : ""}<button class="primary">Continue</button></div></form>`;
+  }
 
   // --- Navigation and events ---------------------------------------------------------------
 
@@ -617,6 +627,11 @@
         state.tab = "materials";   // the next thing a new course needs
         await openScope("course", added.id);
       }
+      if (e.target.id === "birth-form") {
+        try { await api.request("PATCH", "/v1/me", { birthDate: $("#birth-date").value }); }
+        catch (error) { $("#birth-error").innerHTML = errorBox(error); return; }
+        location.reload();
+      }
       if (e.target.id === "account-form") {
         store.set("eh-token", `dev-${$("#account-name").value}`);
         location.reload();
@@ -664,8 +679,10 @@
     const query = new URLSearchParams(location.search);
     api = await connect();
     const get = path => api.request("GET", path);
-    const [user, models, packs, courses, chats] = await Promise.all([
-      get("/v1/me"), get("/v1/models"), get("/v1/credit-packs"), get("/v1/courses?pageSize=100"), get("/v1/chats?pageSize=100")]);
+    const user = await get("/v1/me");
+    if (!user.birthDate) { $("#main").innerHTML = birthDateView(); return; }
+    const [models, packs, courses, chats] = await Promise.all([
+      get("/v1/models"), get("/v1/credit-packs"), get("/v1/courses?pageSize=100"), get("/v1/chats?pageSize=100")]);
     Object.assign(state, { user, models: models.data, packs: packs.data, courses: courses.data, chats: chats.data });
     if (!state.models.some(m => m.id === state.model)) state.model = state.models.find(m => m.isDefault).id;
     if (live && query.get("purchaseId")) await finishCheckout(query.get("purchaseId"), query.get("result"));

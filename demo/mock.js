@@ -14,7 +14,7 @@ function mockApi() {
   const fail = (status, code, message, details) => { throw new ApiError(status, { code, message, details }); };
   const page = rows => ({ data: rows, pagination: { page: 1, pageSize: 100, totalItems: rows.length, totalPages: rows.length ? 1 : 0 } });
 
-  const user = { id: "dev-alice", email: "dev-alice@example.com", balance: 1000, createdAt: now() };
+  const user = { id: "dev-alice", email: "dev-alice@example.com", balance: 1000, createdAt: now(), birthDate: "2001-01-01" };
 
   const models = [
     ["claude-mini", "Claude Haiku 5.5", 1], ["claude", "Claude Sonnet 5.6", 17], ["chatgpt", "GPT-6.2 Sol", 17],

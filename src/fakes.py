@@ -39,11 +39,16 @@ def complete_in_pieces(user_content: str, on_text: Callable[[str], None]) -> str
     return text
 
 
-def classify(message: str) -> str:
+TOPICS = "probability, statistics, random variables"
+
+
+def classify(message: str, in_course: bool = False) -> str:
     """Simple keywords, so the frontend can see every kind of chatbot reply."""
     text = message.lower()
     if "hopeless" in text:
         return "needs_support"
+    if "french revolution" in text and in_course:
+        return "off_course"
     if any(word in text for word in ("movie", "football", "recipe", "shopping")):
         return "not_academic"
     return "academic"
